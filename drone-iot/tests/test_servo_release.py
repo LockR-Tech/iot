@@ -259,6 +259,57 @@ class ServoDeliveryFlowTest(unittest.TestCase):
         self.tracker.release_finished(True, 1)
         self.assertEqual(self.tracker.due_drop_report()["sessionId"], "SESSION-21")
 
+    def test_admin_servo_test_runs_when_idle_and_reports_details(self):
+        tracker = self.make(servo_enabled=False)
+        tracker.handle_command({
+            "eventType": "SERVO_TEST",
+            "commandId": "cmd-servo-1",
+            "sessionId": "SERVOTEST-1",
+            "correlationId": "corr-servo-1",
+            "holdSeconds": 2.0,
+        })
+        req = tracker.claim_servo_test()
+        self.assertIsNotNone(req)
+        self.assertIsNone(tracker.claim_servo_test())
+        self.assertEqual(req["commandId"], "cmd-servo-1")
+        self.assertEqual(req["holdSeconds"], 2.0)
+
+        tracker.servo_test_finished(req, True, 1, details={"servoOpenAngle": 180.0, "servoGpioPin": 18})
+        report = tracker.due_servo_test_report()
+        self.assertEqual(report["eventType"], "SERVO_TEST_COMPLETED")
+        self.assertEqual(report["commandId"], "cmd-servo-1")
+        self.assertEqual(report["sessionId"], "SERVOTEST-1")
+        self.assertEqual(report["servoOpenAngle"], 180.0)
+        self.assertEqual(report["servoGpioPin"], 18)
+        self.assertIsNone(tracker.due_servo_test_report())
+
+    def test_admin_servo_test_rejects_when_delivery_in_progress(self):
+        self.open_lid(parcelRelease=True)
+        self.tracker.handle_command({
+            "eventType": "SERVO_TEST",
+            "commandId": "cmd-busy",
+            "sessionId": "SERVOTEST-BUSY",
+        })
+        self.assertIsNone(self.tracker.claim_servo_test())
+        report = self.tracker.due_servo_test_report()
+        self.assertEqual(report["eventType"], "SERVO_TEST_FAILED")
+        self.assertEqual(report["commandId"], "cmd-busy")
+        self.assertEqual(report["errorCode"], "DRONE_BUSY")
+
+    def test_admin_servo_test_reports_error_and_retries_if_publish_fails(self):
+        self.tracker.handle_command({
+            "eventType": "SERVO_TEST",
+            "commandId": "cmd-err",
+            "sessionId": "SERVOTEST-ERR",
+        })
+        req = self.tracker.claim_servo_test()
+        self.tracker.servo_test_finished(req, False, 2, error="RuntimeError: no gpio")
+        report = self.tracker.due_servo_test_report()
+        self.assertEqual(report["eventType"], "SERVO_TEST_FAILED")
+        self.assertEqual(report["errorCode"], "SERVO_ERROR")
+        self.tracker.servo_test_report_failed(report)
+        self.assertEqual(self.tracker.due_servo_test_report()["commandId"], "cmd-err")
+
 
 if __name__ == "__main__":
     unittest.main()
