@@ -94,6 +94,29 @@ def main() -> int:
         tracker.release_finished(result.ok, result.attempts, result.error, result.warning,
                                  releaser.details(result, settings.servo_gpio_pin, gpio))
 
+    def run_servo_test(test_req: dict) -> None:
+        import servo as servo_hw
+
+        test_gpio = gpio_backend_available()
+        raw_hold = test_req.get("holdSeconds")
+        try:
+            hold_s = max(0.5, min(15.0, float(raw_hold))) if raw_hold is not None else settings.servo_hold_s
+        except (TypeError, ValueError):
+            hold_s = settings.servo_hold_s
+        test_releaser = ServoReleaser(
+            move=lambda angle: servo_hw.set_servo_angle(angle, pin=settings.servo_gpio_pin,
+                                                        hold_s=settings.servo_move_s),
+            open_angle=settings.servo_open_angle,
+            lock_angle=settings.servo_lock_angle,
+            hold_s=hold_s,
+            attempts=settings.servo_release_attempts,
+        )
+        result = test_releaser.release()
+        tracker.servo_test_finished(
+            test_req, result.ok, result.attempts, result.error, result.warning,
+            test_releaser.details(result, settings.servo_gpio_pin, test_gpio),
+        )
+
     def publish_delivery(payload: dict) -> bool:
         if publisher is None:
             print(json.dumps(payload, ensure_ascii=False), flush=True)
@@ -134,6 +157,9 @@ def main() -> int:
             tracker.tick()
             if releaser is not None and tracker.claim_release():
                 threading.Thread(target=run_release, name="servo-release", daemon=True).start()
+            servo_test_req = tracker.claim_servo_test()
+            if servo_test_req is not None:
+                threading.Thread(target=run_servo_test, args=(servo_test_req,), name="servo-test", daemon=True).start()
             if publisher is not None and publisher.connected:
                 request = tracker.due_target_request()
                 if request:
@@ -142,10 +168,16 @@ def main() -> int:
                 report = tracker.due_drop_report()
                 if report and not publish_delivery(report):
                     tracker.drop_report_failed()
+                servo_report = tracker.due_servo_test_report()
+                if servo_report and not publish_delivery(servo_report):
+                    tracker.servo_test_report_failed(servo_report)
             elif publisher is None:
                 report = tracker.due_drop_report()
                 if report:
                     publish_delivery(report)
+                servo_report = tracker.due_servo_test_report()
+                if servo_report:
+                    publish_delivery(servo_report)
             sequence += 1
             snapshot = state.snapshot()
             payload = build_payload(

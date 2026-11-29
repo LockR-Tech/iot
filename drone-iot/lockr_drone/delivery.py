@@ -164,6 +164,9 @@ class DeliveryTracker:
         self._drop_reports = 0
         self._drop_report_due = False
         self._reset_release()
+        self._servo_test_pending: Optional[dict] = None
+        self._servo_test_running = False
+        self._servo_test_reports: list[dict] = []
         self.last_pose = None
 
     # ─── nhiệm vụ ───
@@ -286,6 +289,8 @@ class DeliveryTracker:
                 if self.state not in (COMPLETED,):
                     self._clear_target(cmd.get("errorMessage") or STATE_MESSAGES[NO_TARGET])
                 return None
+            if event == "SERVO_TEST":
+                return self._on_servo_test(cmd)
             if self.target is None:
                 return None
             order_id = _int(cmd.get("orderId"))
@@ -438,6 +443,84 @@ class DeliveryTracker:
         self._release_error_code = None
         self._release_error = None
         self._report_acked = False
+
+    # ─── thử xoay servo từ Admin (ngoài luồng giao đơn) ───
+
+    def _on_servo_test(self, cmd: dict) -> None:
+        """Lệnh xoay thử servo từ Admin: chỉ chạy khi drone không có phiên giao đang diễn ra."""
+        req = {
+            "commandId": cmd.get("commandId") or cmd.get("messageId"),
+            "sessionId": cmd.get("sessionId"),
+            "correlationId": cmd.get("correlationId"),
+            "holdSeconds": cmd.get("holdSeconds"),
+        }
+        if self._servo_test_running or self._servo_test_pending is not None:
+            self._queue_servo_test_report(req, ok=False, attempts=0, error_code="SERVO_TEST_RUNNING",
+                                          error="Servo đang chạy một lượt thử khác")
+            return
+        if self.state not in (NO_TARGET, COMPLETED, FAILED, RELEASE_FAILED):
+            self._queue_servo_test_report(req, ok=False, attempts=0, error_code="DRONE_BUSY",
+                                          error=f"Drone đang ở trạng thái {self.state} — không xoay thử servo")
+            return
+        log.info("Nhận lệnh xoay thử servo từ Admin (session=%s)", req.get("sessionId"))
+        self._servo_test_running = True
+        self._servo_test_pending = req
+
+    def claim_servo_test(self) -> Optional[dict]:
+        """Trả thông tin lượt thử servo đúng một lần để main.py chạy ở luồng riêng."""
+        with self._lock:
+            req = self._servo_test_pending
+            self._servo_test_pending = None
+            return req
+
+    def servo_test_finished(self, request: dict, ok: bool, attempts: int, error: Optional[str] = None,
+                            warning: Optional[str] = None, details: Optional[dict] = None) -> None:
+        """Ghi nhận kết quả lượt xoay thử servo để gửi về backend."""
+        with self._lock:
+            self._servo_test_running = False
+            self._queue_servo_test_report(
+                request, ok=ok, attempts=attempts,
+                error_code=None if ok else "SERVO_ERROR",
+                error=error, warning=warning, details=details,
+            )
+
+    def _queue_servo_test_report(self, request: dict, ok: bool, attempts: int,
+                                 error_code: Optional[str] = None, error: Optional[str] = None,
+                                 warning: Optional[str] = None, details: Optional[dict] = None) -> None:
+        payload = {
+            "messageId": str(uuid.uuid4()),
+            "eventType": "SERVO_TEST_COMPLETED" if ok else "SERVO_TEST_FAILED",
+            "droneId": self.drone_id,
+            "releaseMethod": "SERVO",
+            "releaseAttempts": attempts,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        if request.get("commandId"):
+            payload["commandId"] = request["commandId"]
+        if request.get("sessionId"):
+            payload["sessionId"] = request["sessionId"]
+        if request.get("correlationId"):
+            payload["correlationId"] = request["correlationId"]
+        if details:
+            payload.update(details)
+        if ok:
+            if warning:
+                payload["warning"] = warning
+        else:
+            payload["errorCode"] = error_code or "SERVO_ERROR"
+            payload["errorMessage"] = error or "servo không phản hồi"
+        self._servo_test_reports.append(payload)
+
+    def due_servo_test_report(self) -> Optional[dict]:
+        with self._lock:
+            if not self._servo_test_reports:
+                return None
+            return self._servo_test_reports.pop(0)
+
+    def servo_test_report_failed(self, payload: dict) -> None:
+        """Không gửi được báo cáo thử servo (MQTT mất kết nối): đưa lại vào hàng đợi."""
+        with self._lock:
+            self._servo_test_reports.insert(0, payload)
 
     def due_drop_report(self) -> Optional[dict]:
         """Bản tin báo kết quả nhả hàng: DROP_PHASE_COMPLETED khi servo đã nhả xong (hoặc đã giả lập đủ số giây),
