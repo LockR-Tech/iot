@@ -19,6 +19,7 @@ from lockr_drone.mavlink_reader import MavlinkReader
 from lockr_drone.state import DroneState
 from lockr_drone.telemetry import build_payload, link_state
 from lockr_drone.camera import CameraStreamerServer
+from lockr_drone import tunnel
 from lockr_drone.delivery import DeliveryTracker
 from lockr_drone.release import ServoReleaser, gpio_backend_available
 
@@ -148,6 +149,12 @@ def main() -> int:
             tracker=tracker,
         )
         camera_server.start()
+        # F1-G16: camera ra Internet qua Cloudflare Tunnel (link ký có hạn do backend cấp).
+        quick = None
+        if settings.camera_tunnel == "quick" and settings.camera_stream_secret:
+            quick = tunnel.QuickTunnel(args.camera_port)
+            quick.start()
+        tunnel.configure(settings.camera_public_url, quick)
 
     if publisher is not None:
         publisher.delivery_command_listener = tracker.handle_command
