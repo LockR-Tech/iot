@@ -8,6 +8,7 @@ from typing import Callable, Optional
 from config import hardware_config
 from config.settings import settings
 from domain.enums import CommandAction, LockerHwState
+from services.command_journal import CommandJournal
 from services.setup_handler import SetupHandler
 from utils.logger import get_logger
 
@@ -45,7 +46,8 @@ class LockerService:
                  heartbeat_service=None, db_manager=None,
                  discovery_service=None,
                  exit_process: Optional[Callable[[int], None]] = None,
-                 lids: Optional[dict] = None):
+                 lids: Optional[dict] = None,
+                 command_journal_file: Optional[str] = None):
         self.mqtt = mqtt_client
         self.hw = hardware_controller
         self.serial = serial_manager
@@ -63,9 +65,9 @@ class LockerService:
         # chạy thẳng trong callback MQTT sẽ chặn cả vòng lặp mạng của paho.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LockerCmd")
 
-        # Lệnh nắp drone đã nhận: (lockerId, action, commandId) → {"at", "payload"}; payload None = đang chạy.
-        self._drone_lid_commands: dict = {}
-        self._drone_lid_lock = threading.Lock()
+        # Lệnh nắp drone và lệnh mở cửa ô đã nhận theo commandId: kết quả đã gửi, hoặc "đang chạy". Ghi ra
+        # `command_journal_file` (main.py: COMMAND_JOURNAL_FILE) nên vẫn nhớ sau khi tiến trình khởi động lại.
+        self._journal = CommandJournal(command_journal_file, settings.DRONE_LID_COMMAND_MEMORY_S)
 
         # Setup handler (nếu có serial manager)
         self.setup_handler = None
@@ -479,21 +481,16 @@ class LockerService:
     #   • báo ACCEPTED ngay khi nhận, rồi kết quả cuối; ghi rõ có/không có công tắc hành trình xác nhận
     # ═══════════════════════════════════════════════════════════
 
+    @staticmethod
+    def _journal_key(key) -> str:
+        return "|".join(str(part) for part in key)
+
     def _drone_lid_cached(self, key):
-        """Kết quả đã lưu của lệnh nắp drone (None nếu lệnh mới). Dọn bản ghi quá hạn nhớ."""
-        now = time.monotonic()
-        with self._drone_lid_lock:
-            for old in [k for k, v in self._drone_lid_commands.items()
-                        if now - v["at"] > settings.DRONE_LID_COMMAND_MEMORY_S]:
-                del self._drone_lid_commands[old]
-            entry = self._drone_lid_commands.get(key)
-            if entry is None:
-                self._drone_lid_commands[key] = {"at": now, "payload": None}
-            return entry
+        """Bản ghi của lệnh nắp drone đã nhận (None nếu lệnh mới — khi đó ghi "đang chạy" trước khi motor chạy)."""
+        return self._journal.claim(self._journal_key(key))
 
     def _drone_lid_done(self, key, payload):
-        with self._drone_lid_lock:
-            self._drone_lid_commands[key] = {"at": time.monotonic(), "payload": payload}
+        self._journal.done(self._journal_key(key), payload)
 
     @staticmethod
     def _expired(expires_at) -> bool:
@@ -519,6 +516,16 @@ class LockerService:
         if seen is not None:
             logger.warning(f"DRONE LID {action.upper()} duplicate: locker={cabinet_id}, slot={slot_index}, "
                            f"cmdId={command_id} — không chạy motor lần hai")
+            position_unknown = (lid.status() or {}).get("state") == LockerHwState.UNKNOWN.value \
+                if hasattr(lid, "status") else True
+            if seen.get("earlier") and (seen["payload"] is None or position_unknown):
+                # Lệnh đã nhận trước khi tiến trình khởi động lại: có thể nắp đã chạy (dở). Không chạy lại, và
+                # không gửi lại "đã mở" khi không còn biết vị trí ⇒ backend không ra lệnh thả hàng theo phỏng đoán.
+                self._publish_result(cab, action, command_id, slot_index, box_id, "FAILED",
+                                     LockerHwState.UNKNOWN.value, "POSITION_UNKNOWN",
+                                     f"Lệnh {verb} nắp này tủ đã nhận trước khi khởi động lại; không rõ vị trí nắp "
+                                     f"— không chạy lại, cần kỹ thuật viên kiểm tra", {"duplicate": True})
+                return
             if seen["payload"] is None:
                 self._publish_result(cab, action, command_id, slot_index, box_id, "ACCEPTED", "MOVING", None,
                                      f"Tủ đã nhận lệnh {verb} này, nắp đang chạy", {"duplicate": True})
@@ -618,6 +625,23 @@ class LockerService:
             self._run_drone_lid(cab, "open", data, slot_index, box_id, lid)
             return
 
+        # Cửa ô: lệnh gửi lại (cùng commandId) không nhả khoá thêm lần nữa, kể cả sau khi khởi động lại.
+        door_key = f"{cabinet_id}|door|{command_id}" if command_id else None
+        seen = self._journal.claim(door_key) if door_key else None
+        if seen is not None:
+            logger.warning(f"OPEN duplicate: locker={cabinet_id}, slot={slot_index}, cmdId={command_id} "
+                           f"— không kích relay lần hai")
+            if seen["payload"] is not None:
+                cached = dict(seen["payload"], duplicate=True, timestamp=datetime.now(timezone.utc).isoformat())
+                self.mqtt.publish(f"cabinet/{cabinet_id}/command/open/result", json.dumps(cached), qos=1)
+            else:
+                # Lần đầu bị cắt ngang (tiến trình dừng hoặc lỗi) trước khi có kết quả: ô có thể đã mở.
+                self._publish_result(cab, "open", command_id, slot_index, box_id, "FAILED",
+                                     LockerHwState.UNKNOWN.value, "INTERRUPTED",
+                                     "Lệnh mở này đã bị gián đoạn trước khi có kết quả — không mở lại, ô có thể đã mở",
+                                     {"duplicate": True})
+            return
+
         logger.warning(f"🔓 OPEN REQUEST: locker={cabinet_id}, slot={slot_index}, box={box_id}, cmdId={command_id}")
         result = self.serial.open_slot(slot_index, slave_id=slave_id)
         relay_ok = result.get("result") == "OK"
@@ -634,7 +658,10 @@ class LockerService:
             error_code = result.get("error", "HW_ERROR")
             message = f"Hardware error: {error_code}"
 
-        self._publish_result(cab, "open", command_id, slot_index, box_id, status, hw_state, error_code, message)
+        payload = self._publish_result(cab, "open", command_id, slot_index, box_id, status, hw_state, error_code,
+                                       message)
+        if door_key:
+            self._journal.done(door_key, payload)
         if self.heartbeat:
             self.heartbeat.update_locker_state(cabinet_id, slot_index, hw_state)
 

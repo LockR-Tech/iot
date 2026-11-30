@@ -48,6 +48,8 @@ class Settings:
     BLE_GATT_ENABLED = _env_bool("BLE_GATT_ENABLED", True)
     BLE_PUBLIC_KEY = os.getenv("BLE_PUBLIC_KEY", "").strip()
     BLE_PUBLIC_KEY_FILE = os.getenv("BLE_PUBLIC_KEY_FILE", str(Path(__file__).parent / "ble_public_key.json"))
+    # Mã Bluetooth đã dùng (nonce → hạn), giữ qua khởi động lại để mã còn hạn không dùng lại được.
+    BLE_USED_NONCES_FILE = os.getenv("BLE_USED_NONCES_FILE", str(Path(__file__).parent / "ble_used_nonces.json"))
     # Mở/thử ô chỉ báo SUCCESS khi cảm biến thấy cửa mở. Đặt false khi chưa nối cảm biến.
     REQUIRE_DOOR_SENSOR = _env_bool("REQUIRE_DOOR_SENSOR", True)
 
@@ -137,6 +139,9 @@ class Settings:
     LID_REQUIRE_LIMIT_SWITCH = _env_bool("LID_REQUIRE_LIMIT_SWITCH", False)
     # Nhớ commandId lệnh nắp drone đã chạy chừng này giây để lệnh gửi lại không chạy motor lần hai.
     DRONE_LID_COMMAND_MEMORY_S = int(os.getenv("DRONE_LID_COMMAND_MEMORY_S", 3600))
+    # Lệnh nắp và lệnh mở cửa ô đã nhận (commandId → kết quả), giữ qua khởi động lại: lệnh gửi lại sau khi
+    # tiến trình chạy lại không chạy motor / nhả khoá lần hai.
+    COMMAND_JOURNAL_FILE = os.getenv("COMMAND_JOURNAL_FILE", str(Path(__file__).parent / "command_journal.json"))
 
     # ─── Hardware ───
     TOTAL_SLOTS = int(os.getenv("TOTAL_SLOTS", 24))

@@ -145,6 +145,7 @@ def main():
         discovery_service=discovery_service,
         exit_process=_request_restart,
         lids=lids,
+        command_journal_file=settings.COMMAND_JOURNAL_FILE,
     )
     logger.info("[7/7] Services ready (Locker, Heartbeat, Discovery)")
 
@@ -189,7 +190,8 @@ def main():
                                    env_key=settings.BLE_PUBLIC_KEY)
         ble_gatt = BleGattService(cabinet_state, serial_manager, key_store,
                                   name_fn=ble_service.resolve_device_name, control_log=control_log,
-                                  require_door_sensor=lambda: settings.REQUIRE_DOOR_SENSOR)
+                                  require_door_sensor=lambda: settings.REQUIRE_DOOR_SENSOR,
+                                  used_nonces_file=settings.BLE_USED_NONCES_FILE)
         if not ble_gatt.start():
             ble_service.start()
     else:

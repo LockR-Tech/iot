@@ -77,6 +77,22 @@ class TestBleOpenToken(unittest.TestCase):
         self.assertRejected("REPLAYED", data, replay=replay)
         self.verify(make_token(self.key, nonce=b"\x02" * 8), replay=replay)
 
+    def test_used_token_stays_used_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ble_used_nonces.json")
+            data = make_token(self.key)
+            self.verify(data, replay=ReplayGuard(path))
+            # Tiến trình mới (khởi động lại) đọc lại danh sách từ đĩa.
+            self.assertRejected("REPLAYED", data, replay=ReplayGuard(path))
+            self.verify(make_token(self.key, nonce=b"\x03" * 8), replay=ReplayGuard(path))
+
+    def test_token_is_refused_when_its_use_cannot_be_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            replay = ReplayGuard(os.path.join(d, "khong-co-thu-muc", "ble_used_nonces.json"))
+            data = make_token(self.key)
+            self.assertRejected("STORAGE_ERROR", data, replay=replay)
+            self.assertNotIn(ble_open_token.decode(data).nonce, replay._seen)
+
     def test_token_signed_by_backend_java(self):
         # Sinh bởi iot-service BleTokenSigner (Java) — khớp định dạng giữa hai bên.
         public = PublicKeyStore("", "", env_key=JAVA_PUBLIC_KEY).key
