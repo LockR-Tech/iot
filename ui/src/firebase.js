@@ -14,8 +14,8 @@ const firebaseConfig = {
 
 // Cấu hình lấy từ Web app "LockR Web" của project lockr-drone-delivery (cùng project với app
 // mobile và khoá FIREBASE_CREDENTIALS_JSON của backend), đặt trong ui/.env(.local) — giá trị công
-// khai, xem docs 04-engineering/cau-hinh-dich-vu-ngoai.md. Kiosk mở ở http://127.0.0.1:3002 nên
-// 127.0.0.1 phải nằm trong Authorized domains của Firebase Auth.
+// khai, xem docs 04-engineering/cau-hinh-dich-vu-ngoai.md. Kiosk phải chạy ở http://127.0.0.1:3002
+// (canonicalHost.js tự chuyển từ localhost) và 127.0.0.1 phải nằm trong Authorized domains của Firebase Auth.
 // Máy chưa đặt VITE_FIREBASE_API_KEY thì initializeApp/getAuth ném lỗi ngay — nếu để lỗi đó văng ra scope
 // module thì cả kiosk trắng trang, kể cả 2 luồng không hề cần Firebase (mã nhân viên, OTP
 // email). Bắt lỗi ở đây; chỉ báo lỗi rõ ràng khi người dùng thật sự bấm "Số điện thoại".
@@ -94,7 +94,8 @@ export function phoneAuthMessage(err) {
     case 'auth/invalid-app-credential':
     case 'auth/captcha-check-failed':
     case 'auth/missing-app-credential':
-      return tStatic('phone.recaptcha');
+      // 3 mã này nguyên nhân khác nhau — hiện mã trên màn hình để tra được mà không cần vào Pi đọc console.
+      return `${tStatic('phone.recaptcha')} (${err.code.replace('auth/', '')})`;
     case 'auth/too-many-requests':
       return tStatic('phone.tooMany');
     case 'auth/quota-exceeded':
