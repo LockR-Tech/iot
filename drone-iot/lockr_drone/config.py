@@ -69,6 +69,11 @@ class Settings:
     servo_hold_s: float = 5.0                 # giữ chốt mở chừng này giây cho kiện rơi
     servo_move_s: float = 0.8                 # cấp xung mỗi lần quay chừng này giây rồi ngắt (chống rung, nóng)
     servo_release_attempts: int = 2           # lỗi trước khi chốt mở: thử tổng cộng chừng này lần
+    # ─── Camera qua Internet (F1-G16, xem tunnel.py / camera_token.py) ───
+    camera_stream_secret: str = ""            # trùng DRONE_CAMERA_STREAM_SECRET của backend; trống ⇒ chặn mọi lượt qua tunnel
+    camera_public_url: str = ""               # tunnel có tên, vd https://drone-cam.locker-drone.tech
+    camera_tunnel: str = "off"                # off | quick (bridge tự chạy cloudflared quick tunnel)
+    camera_max_link_ttl_s: int = 3600         # link ký dài hạn hơn chừng này thì không nhận
 
     @staticmethod
     def from_env() -> "Settings":
@@ -105,6 +110,10 @@ class Settings:
             servo_hold_s=_float("SERVO_HOLD_S", 5),
             servo_move_s=_float("SERVO_MOVE_S", 0.8),
             servo_release_attempts=int(os.getenv("SERVO_RELEASE_ATTEMPTS", 2)),
+            camera_stream_secret=os.getenv("DRONE_CAMERA_STREAM_SECRET", "").strip(),
+            camera_public_url=os.getenv("CAMERA_PUBLIC_URL", "").strip().rstrip("/"),
+            camera_tunnel=os.getenv("CAMERA_TUNNEL", "off").strip().lower(),
+            camera_max_link_ttl_s=int(os.getenv("CAMERA_MAX_LINK_TTL_S", 3600)),
         )
 
     def problems(self, mqtt: bool = True) -> list[str]:
@@ -122,6 +131,13 @@ class Settings:
                 problems.append("cần DEVICE_KEY (ký bản tin) hoặc tài khoản broker riêng")
             if self.mqtt_password and not self.mqtt_tls:
                 problems.append("có MQTT_PASSWORD thì phải bật MQTT_TLS")
+        if (self.camera_public_url or self.camera_tunnel == "quick") and not self.camera_stream_secret:
+            problems.append("mở camera ra Internet (CAMERA_PUBLIC_URL / CAMERA_TUNNEL=quick) thì phải có "
+                            "DRONE_CAMERA_STREAM_SECRET — không thì ai cũng xem được camera")
+        if self.camera_public_url and not self.camera_public_url.startswith("https://"):
+            problems.append("CAMERA_PUBLIC_URL phải là https://…")
+        if self.camera_tunnel not in ("off", "quick"):
+            problems.append("CAMERA_TUNNEL chỉ nhận off hoặc quick")
         if self.servo_release_enabled:
             for name, angle in (("SERVO_OPEN_ANGLE", self.servo_open_angle), ("SERVO_LOCK_ANGLE", self.servo_lock_angle)):
                 if not 0 <= angle <= 180:

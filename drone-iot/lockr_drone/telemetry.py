@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import socket
 import uuid
 
+from lockr_drone import tunnel
+
 SCHEMA_VERSION = 1
 
 # Field của từng nhóm — nhóm chưa nhận được message nào vẫn xuất đủ field với giá trị null.
@@ -38,6 +40,8 @@ def get_pi_info(camera_port: int = 8080) -> dict:
         "ipAddress": ip,
         "firmware": "v1.0.0",
         "cameraStreamUrl": f"http://{ip}:{camera_port}/stream.mjpg",
+        # F1-G16: địa chỉ qua Cloudflare Tunnel (https) — backend ký link có hạn trên địa chỉ này.
+        "cameraPublicUrl": tunnel.public_camera_url(),
         "cameraStatus": "LIVE",
     }
 

@@ -13,6 +13,9 @@ import time
 import uuid
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlsplit
+
+from lockr_drone import camera_token, tunnel
 
 log = logging.getLogger("camera")
 
@@ -470,6 +473,7 @@ class StreamHandler(BaseHTTPRequestHandler):
             "online": True,
             "cameraOnline": True,
             "cameraStreamUrl": f"http://{ip}:{cls.port}/stream.mjpg",
+            "cameraPublicUrl": tunnel.public_camera_url(),
             "firmwareVersion": "LockR-OS v1.2 (Bookworm)",
             "mavlinkStatus": mavlink_status,
             "flightMode": flight_mode,
@@ -484,14 +488,47 @@ class StreamHandler(BaseHTTPRequestHandler):
             "lastSeenAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
 
+    def _authorize(self, query: str):
+        """Lượt đi qua Cloudflare Tunnel phải mang link ký còn hạn (F1-G16); lượt trong LAN giữ như cũ.
+        Trả (được phép, hạn link — None khi không giới hạn)."""
+        if not camera_token.is_tunnel_request(self.headers):
+            return True, None
+        settings = self.settings
+        secret = getattr(settings, "camera_stream_secret", "") if settings else ""
+        drone_id = getattr(settings, "drone_id", "") if settings else ""
+        max_ttl = getattr(settings, "camera_max_link_ttl_s", camera_token.DEFAULT_MAX_TTL_S) if settings else 3600
+        ok, reason, exp = camera_token.check(query, secret, drone_id, max_ttl_s=max_ttl)
+        if not ok:
+            log.info("Từ chối xem camera qua tunnel (%s)", reason)
+            self.send_response(403)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(f"camera link {reason}".encode("utf-8"))
+            return False, None
+        return True, exp
+
     def do_GET(self):
-        if self.path in ("/stream.mjpg", "/"):
+        parts = urlsplit(self.path)
+        path = parts.path or "/"
+        allowed, expires_at = self._authorize(parts.query)
+        if not allowed:
+            return
+        # Qua tunnel chỉ mở luồng / ảnh; trang trạng thái (MAC, IP, …) chỉ trong LAN.
+        if path in ("/status", "/api/status") and camera_token.is_tunnel_request(self.headers):
+            self.send_response(404)
+            self.end_headers()
+            return
+        if path in ("/stream.mjpg", "/"):
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
             try:
                 while True:
+                    # Link ký hết hạn ⇒ đóng luồng; app / web đã xin link mới trước lúc này.
+                    if expires_at is not None and time.time() > expires_at:
+                        break
                     frame = self.camera_capture.get_frame() if self.camera_capture else None
                     if frame:
                         self.wfile.write(b"--frame\r\n")
@@ -503,7 +540,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                     time.sleep(0.05)
             except (ConnectionResetError, BrokenPipeError):
                 pass
-        elif self.path == "/snapshot.jpg":
+        elif path == "/snapshot.jpg":
             frame = self.camera_capture.get_frame() if self.camera_capture else None
             if frame:
                 self.send_response(200)
@@ -515,7 +552,7 @@ class StreamHandler(BaseHTTPRequestHandler):
             else:
                 self.send_response(503)
                 self.end_headers()
-        elif self.path in ("/status", "/api/status"):
+        elif path in ("/status", "/api/status"):
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Type", "application/json")

@@ -1,0 +1,21 @@
+# Cloudflare Tunnel có tên cho camera drone (F1-G16) — tên miền cố định, vd drone-cam.locker-drone.tech → Pi:8080.
+# Tạo tunnel + token theo README § Camera qua Internet, rồi:
+#   sudo cp deploy/cloudflared-camera.service /etc/systemd/system/
+#   sudo systemctl edit cloudflared-camera   # thêm: [Service]  Environment=TUNNEL_TOKEN=<token của tunnel>
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cloudflared-camera
+# Chỉ mở camera ra ngoài; mọi lượt xem qua tunnel phải mang link ký (DRONE_CAMERA_STREAM_SECRET), không có thì 403.
+[Unit]
+Description=Cloudflare Tunnel cho camera drone Lock.R
+After=network-online.target lockr-drone.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lockr
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -156,3 +156,33 @@ Kiểm trên phần cứng (chưa làm — cần làm khi lắp):
 4. Trên Pi tủ: `LID_BYPASS_PHYSICAL_MOTION` **không** bật; nắp phải trượt thật; log `DRONE LID OPEN ACCEPTED/SUCCESS`.
 5. Rút mạng Pi tủ trước khi drone tới, cắm lại sau khi quá `expiresAt` → tủ báo `COMMAND_EXPIRED`, nắp không mở.
 6. Nếu đã nối công tắc hành trình: kiểm `lidConfirmation=LIMIT_SWITCH`, rồi bật `LID_REQUIRE_LIMIT_SWITCH=true` trên Pi tủ.
+
+## Camera qua Internet (Cloudflare Tunnel)
+
+Camera phát tại `http://<ip Pi>:8080/stream.mjpg` chỉ xem được khi cùng Wi-Fi với Pi. Để khách, KTV, admin xem ở
+mạng khác, Pi mở camera ra Internet qua **Cloudflare Tunnel** (đi ra từ Pi, không cần mở cổng router / IP tĩnh), và
+mọi lượt xem qua tunnel phải mang **link ký có hạn** do backend cấp cho đúng người được xem đơn đó:
+
+- link: `…/stream.mjpg?drone=<DRONE_ID>&exp=<giây Unix>&sig=<HMAC-SHA256 hex của "<DRONE_ID>|<exp>">`
+  (`lockr_drone/camera_token.py`, khớp `DroneCameraLinkSigner` ở order-service);
+- thiếu / sai / hết hạn ⇒ `403`; luồng đang phát tự đóng khi tới hạn (app / web xin link mới trước 60 giây);
+- trang `/status` không mở ra tunnel; xem trong LAN giữ như cũ (trang phần cứng của admin).
+
+**Cách 1 — tunnel có tên (khuyến nghị, tên miền cố định):**
+
+1. Cài `cloudflared` trên Pi: <https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/>.
+2. Cloudflare Zero Trust → Networks → Tunnels → *Create tunnel* (Cloudflared) → đặt tên `lockr-drone-cam` → chép
+   **token**. Tab *Public Hostname*: `drone-cam.locker-drone.tech` → `http://localhost:8080`.
+3. Trên Pi: cài `deploy/cloudflared-camera.service` (hướng dẫn ở đầu file, token đặt bằng `systemctl edit`).
+4. `.env` của Pi: `DRONE_CAMERA_STREAM_SECRET=<khoá ngẫu nhiên>` và `CAMERA_PUBLIC_URL=https://drone-cam.locker-drone.tech`,
+   rồi `sudo systemctl restart lockr-drone`.
+5. Backend (VM, `.env` của docker compose): `DRONE_CAMERA_STREAM_URL_TEMPLATE=https://drone-cam.locker-drone.tech/stream.mjpg`
+   và `DRONE_CAMERA_STREAM_SECRET=<cùng khoá>`, rồi khởi động lại order-service.
+
+**Cách 2 — quick tunnel (thử nhanh, không cần tài khoản):** cài `cloudflared`, đặt `CAMERA_TUNNEL=quick` và
+`DRONE_CAMERA_STREAM_SECRET` trên Pi. Bridge tự chạy `cloudflared` và lấy địa chỉ `https://….trycloudflare.com` (đổi
+mỗi lần chạy lại); Pi báo địa chỉ này trong telemetry (`pi.cameraPublicUrl`) nên backend chỉ dùng được khi telemetry
+đang bật (`APP_DRONE_TELEMETRY_ENABLED=true`). Backend để trống `DRONE_CAMERA_STREAM_URL_TEMPLATE`.
+
+Kiểm nhanh từ máy khác mạng: mở link camera không có `sig` ⇒ phải thấy `camera link missing`; mở link do app / web
+cấp ⇒ thấy hình.
