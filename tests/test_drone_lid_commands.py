@@ -165,6 +165,83 @@ class DroneLidCommandTest(unittest.TestCase):
         self.assertEqual(replay["status"], "SUCCESS")
         self.assertTrue(replay["duplicate"])
 
+    # ─── 4b. nhớ lệnh qua khởi động lại tiến trình (nhật ký trên đĩa) ───
+
+    def restarted_service(self, journal):
+        """Tiến trình mới đọc cùng nhật ký lệnh (như lockr-controller chạy lại sau mất điện / cập nhật)."""
+        self.service.shutdown()
+        self.service = LockerService(self.mqtt, None, serial_manager=self.locker, cabinet_state=self.state,
+                                     lids={1: self.lid}, command_journal_file=journal)
+        return self.service
+
+    def test_command_resent_after_a_restart_does_not_run_the_motor_again(self):
+        journal = os.path.join(self.tmp.name, "command_journal.json")
+        self.restarted_service(journal)
+        self.send("open", "drone-r1")
+        pulses = self.motor_pulses()
+
+        self.restarted_service(journal)
+        self.send("open", "drone-r1")
+
+        self.assertEqual(self.motor_pulses(), pulses)
+        replay = self.results("open", "drone-r1")[-1]
+        self.assertEqual(replay["status"], "SUCCESS")
+        self.assertTrue(replay["duplicate"])
+
+    def test_after_a_restart_with_unknown_position_the_resent_command_fails_instead_of_moving(self):
+        journal = os.path.join(self.tmp.name, "command_journal.json")
+        self.restarted_service(journal)
+        self.send("open", "drone-r2")
+        pulses = self.motor_pulses()
+        self.lid.set_position(None)                     # mất điện lúc chạy / nắp bị đẩy tay
+
+        self.restarted_service(journal)
+        self.send("open", "drone-r2", expiresAt=self.in_seconds(60))
+
+        self.assertEqual(self.motor_pulses(), pulses)
+        last = self.results("open", "drone-r2")[-1]
+        self.assertEqual(last["status"], "FAILED")
+        self.assertEqual(last["errorCode"], "POSITION_UNKNOWN")
+        self.assertTrue(last["duplicate"])
+
+    def test_command_interrupted_by_a_restart_is_not_run_again(self):
+        journal = os.path.join(self.tmp.name, "command_journal.json")
+        from services.command_journal import CommandJournal
+        CommandJournal(journal, 3600).claim("7|open|drone-r3")   # đã ghi "đang chạy", tiến trình dừng giữa chừng
+
+        self.restarted_service(journal)
+        self.send("open", "drone-r3", expiresAt=self.in_seconds(60))
+
+        self.assertEqual(self.motor_pulses(), 0)
+        self.assertEqual(self.results("open", "drone-r3")[-1]["errorCode"], "POSITION_UNKNOWN")
+
+    def test_customer_door_command_resent_opens_the_lock_once(self):
+        journal = os.path.join(self.tmp.name, "command_journal.json")
+        self.restarted_service(journal)
+        door = {"commandId": "door-1", "boxId": 41, "slotIndex": 1, "action": "OPEN"}
+        for _ in range(5):
+            self.service.handle_incoming_message("cabinet/7/command/open", json.dumps(door))
+        self.service._executor.submit(lambda: None).result(timeout=10)
+        self.assertEqual(len(self.relay_pulses()), 1)
+
+        self.restarted_service(journal)
+        self.service.handle_incoming_message("cabinet/7/command/open", json.dumps(door))
+        self.service._executor.submit(lambda: None).result(timeout=10)
+
+        self.assertEqual(len(self.relay_pulses()), 1)
+        results = self.results("open", "door-1")
+        self.assertEqual(len(results), 6)
+        self.assertEqual({r["status"] for r in results}, {"SUCCESS"})
+        self.assertTrue(all(r.get("duplicate") for r in results[1:]))
+
+    def test_unreadable_journal_starts_empty(self):
+        journal = os.path.join(self.tmp.name, "command_journal.json")
+        with open(journal, "w", encoding="utf-8") as f:
+            f.write("{không phải json")
+        self.restarted_service(journal)
+        self.send("open", "drone-r4")
+        self.assertEqual(self.results("open", "drone-r4")[-1]["status"], "SUCCESS")
+
     # ─── 5. nắp đã mở ⇒ lệnh mới không kích motor ───
 
     def test_lid_already_open_does_not_trigger_the_motor(self):

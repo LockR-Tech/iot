@@ -36,7 +36,8 @@ KEY_RETRY_S = 60
 class BleGattService:
     def __init__(self, cabinet_state, hardware, key_store: PublicKeyStore,
                  name_fn: Callable[[], str], control_log=None,
-                 require_door_sensor: Optional[Callable[[], bool]] = None):
+                 require_door_sensor: Optional[Callable[[], bool]] = None,
+                 used_nonces_file: Optional[str] = None):
         self.cabinet_state = cabinet_state
         self.hardware = hardware
         self.key_store = key_store
@@ -44,7 +45,7 @@ class BleGattService:
         self.control_log = control_log
         # Như lệnh mở từ xa (`REQUIRE_DOOR_SENSOR`): bật thì relay chạy mà cảm biến vẫn thấy cửa đóng ⇒ JAMMED.
         self._require_door_sensor = require_door_sensor or (lambda: False)
-        self.replay = ReplayGuard()
+        self.replay = ReplayGuard(used_nonces_file)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._server = None
         self._thread: Optional[threading.Thread] = None

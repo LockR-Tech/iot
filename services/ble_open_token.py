@@ -71,11 +71,44 @@ def decode(data: bytes) -> OpenToken:
 
 
 class ReplayGuard:
-    """Nhớ nonce đã dùng tới khi mã hết hạn (trong RAM — mã chỉ sống 2 phút)."""
+    """Nhớ nonce đã dùng tới khi mã hết hạn.
 
-    def __init__(self):
-        self._seen: Dict[str, int] = {}
+    Có `path` (main.py: BLE_USED_NONCES_FILE) thì nonce được ghi ra đĩa TRƯỚC khi mở ô, nên tiến trình khởi động
+    lại trong lúc mã còn hạn cũng không dùng lại được mã đó. Không ghi được file ⇒ từ chối mã (khách vẫn mở được
+    bằng PIN hoặc mở từ xa). Không có `path` ⇒ chỉ nhớ trong RAM (test, công cụ giả lập)."""
+
+    def __init__(self, path: Optional[str] = None):
+        self._path = path or None
+        self._seen: Dict[str, int] = self._load()
         self._lock = threading.Lock()
+
+    def _load(self) -> Dict[str, int]:
+        if not self._path:
+            return {}
+        try:
+            with open(self._path, encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logger.error(f"Không đọc được danh sách mã đã dùng {self._path}: {e}")
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): int(v) for k, v in data.items() if isinstance(v, (int, float))}
+
+    def _save(self) -> bool:
+        tmp = self._path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._seen, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)
+            return True
+        except OSError as e:
+            logger.error(f"Không ghi được mã đã dùng ra {self._path}: {e}")
+            return False
 
     def claim(self, token: OpenToken, now: float) -> bool:
         with self._lock:
@@ -85,6 +118,9 @@ class ReplayGuard:
             if token.nonce in self._seen:
                 return False
             self._seen[token.nonce] = token.expires_at
+            if self._path and not self._save():
+                del self._seen[token.nonce]
+                raise TokenError("STORAGE_ERROR", "Tủ không ghi được mã đã dùng — hãy mở bằng PIN hoặc mở từ xa")
             return True
 
 
