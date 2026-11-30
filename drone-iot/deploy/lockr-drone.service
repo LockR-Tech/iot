@@ -11,8 +11,8 @@ Wants=network-online.target
 Type=simple
 User=lockr
 Group=lockr
-# Quyền đọc cổng serial của autopilot (dialout) và camera USB/CSI (video).
-SupplementaryGroups=dialout video
+# Quyền đọc cổng serial của autopilot (dialout), camera USB/CSI (video) và GPIO servo (gpio).
+SupplementaryGroups=dialout video gpio
 WorkingDirectory=/home/lockr/lockr-drone
 ExecStart=/home/lockr/lockr-drone/.venv/bin/python main.py
 Restart=always

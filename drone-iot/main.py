@@ -95,27 +95,34 @@ def main() -> int:
                                  releaser.details(result, settings.servo_gpio_pin, gpio))
 
     def run_servo_test(test_req: dict) -> None:
-        import servo as servo_hw
-
-        test_gpio = gpio_backend_available()
-        raw_hold = test_req.get("holdSeconds")
         try:
-            hold_s = max(0.5, min(15.0, float(raw_hold))) if raw_hold is not None else settings.servo_hold_s
-        except (TypeError, ValueError):
-            hold_s = settings.servo_hold_s
-        test_releaser = ServoReleaser(
-            move=lambda angle: servo_hw.set_servo_angle(angle, pin=settings.servo_gpio_pin,
-                                                        hold_s=settings.servo_move_s),
-            open_angle=settings.servo_open_angle,
-            lock_angle=settings.servo_lock_angle,
-            hold_s=hold_s,
-            attempts=settings.servo_release_attempts,
-        )
-        result = test_releaser.release()
-        tracker.servo_test_finished(
-            test_req, result.ok, result.attempts, result.error, result.warning,
-            test_releaser.details(result, settings.servo_gpio_pin, test_gpio),
-        )
+            import servo as servo_hw
+
+            test_gpio = gpio_backend_available()
+            raw_hold = test_req.get("holdSeconds")
+            try:
+                hold_s = max(0.5, min(15.0, float(raw_hold))) if raw_hold is not None else settings.servo_hold_s
+            except (TypeError, ValueError):
+                hold_s = settings.servo_hold_s
+            log.info("Bắt đầu xoay thử servo: GPIO%d, mở %.0f°, khoá %.0f°, giữ %.1f giây (thư viện %s)",
+                     settings.servo_gpio_pin, settings.servo_open_angle, settings.servo_lock_angle,
+                     hold_s, test_gpio or "none")
+            test_releaser = ServoReleaser(
+                move=lambda angle: servo_hw.set_servo_angle(angle, pin=settings.servo_gpio_pin,
+                                                            hold_s=settings.servo_move_s),
+                open_angle=settings.servo_open_angle,
+                lock_angle=settings.servo_lock_angle,
+                hold_s=hold_s,
+                attempts=settings.servo_release_attempts,
+            )
+            result = test_releaser.release()
+            tracker.servo_test_finished(
+                test_req, result.ok, result.attempts, result.error, result.warning,
+                test_releaser.details(result, settings.servo_gpio_pin, test_gpio),
+            )
+        except Exception as exc:
+            log.exception("Lỗi chạy xoay thử servo: %s", exc)
+            tracker.servo_test_finished(test_req, False, 0, f"{type(exc).__name__}: {exc}")
 
     def publish_delivery(payload: dict) -> bool:
         if publisher is None:
