@@ -6,7 +6,7 @@ import {
   CheckCircle, KeyRound, Hash, User, CreditCard,
   Unlock, Home, Loader2, Circle, ClipboardList,
   Wifi, ChevronRight, ShieldCheck, X,
-  Clock, LogOut, AlertTriangle, Plane, Luggage, QrCode, RefreshCw, FlaskConical,
+  Clock, LogOut, AlertTriangle, Drone, Luggage, QrCode, RefreshCw, FlaskConical,
   CalendarDays, Minus, Plus, Info, XCircle, Wrench, Send
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -755,7 +755,7 @@ function Cabinet({ layout, children }) {
       {layout.pad && (
         <div className="cabinet-roof">
           <div className="landing-pad" style={{ gridColumn: `${layout.pad[0]} / ${layout.pad[1] + 1}` }}>
-            <Plane size={13} /> {t('cabinet.landingPad')}
+            <Drone size={13} /> {t('cabinet.landingPad')}
           </div>
         </div>
       )}
@@ -779,7 +779,7 @@ function DoorFace({ box, statusText, selected }) {
   const { t } = useT();
   const isDrone = box.cellType === 'DRONE' || box.type === 'DRONE';
   const isBig = ['LUGGAGE', 'XL'].includes(box.cellType) || box.type === 'LUGGAGE';
-  const Icon = isDrone ? Plane : isBig ? Luggage : Package;
+  const Icon = isDrone ? Drone : isBig ? Luggage : Package;
   return (
     <>
       <span className="door-head">
