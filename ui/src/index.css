@@ -805,6 +805,9 @@ html, body, #root {
 
 /* Subtitle / helper text */
 .subtitle { font-size: 13px; color: var(--text-secondary); margin-bottom: 16px; }
+/* Nơi tìm mã gửi qua email (Gmail xếp thư vào "Nội dung cập nhật") */
+.otp-inbox-hint { display: flex; align-items: center; gap: 8px; margin: -8px 0 16px; font-size: 14px; color: var(--text-secondary); }
+.otp-inbox-hint svg { flex-shrink: 0; }
 .user-chip {
   display: flex; align-items: center; gap: 6px;
   font-size: 12px; font-weight: 600; color: var(--accent);

@@ -36,7 +36,7 @@ export default {
 
   // ─── Mã mở ô ───
   'pin.label': 'Mã mở ô tủ của bạn',
-  'pin.email': 'Mã mở ô và toàn bộ thông tin thuê đã được gửi về email {email}. Nếu chưa thấy, hãy kiểm tra cả mục Spam.',
+  'pin.email': 'Mã mở ô và toàn bộ thông tin thuê đã được gửi về email {email}. Nếu chưa thấy, hãy xem mục Nội dung cập nhật hoặc Spam.',
   'pin.phoneNote': 'Lưu ý: nhớ mã này để mở lại ô tủ.',
   'pin.phone': '{note} Hãy ghi lại hoặc chụp màn hình — mã dùng để mở ô suốt thời gian thuê. Bạn cũng xem lại mã trong mục Đơn tủ của app Lock.R.',
   'pin.phoneWithAccount': '{note} Hãy ghi lại hoặc chụp màn hình — mã dùng để mở ô suốt thời gian thuê. Bạn cũng xem lại mã trong mục Đơn tủ của app Lock.R (đăng nhập bằng số {phone}).',
@@ -74,6 +74,7 @@ export default {
   // ─── Xác thực OTP ───
   'otp.title': 'Xác thực OTP',
   'otp.sentTo': 'Mã OTP đã gửi đến {target}',
+  'otp.emailCheckInbox': 'Chưa thấy mã? Xem mục Nội dung cập nhật hoặc Spam.',
   'otp.label': 'Nhập mã OTP 6 số',
   'otp.resend': 'Gửi lại mã',
   'otp.resendIn': 'Gửi lại mã sau {s}s',

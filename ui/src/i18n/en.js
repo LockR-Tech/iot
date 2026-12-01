@@ -35,7 +35,7 @@ export default {
 
   // ─── Compartment code ───
   'pin.label': 'Your compartment code',
-  'pin.email': 'Your code and all rental details have been sent to {email}. If you can\'t find it, check your Spam folder.',
+  'pin.email': 'Your code and all rental details have been sent to {email}. If you can\'t find it, check the Updates tab or Spam.',
   'pin.phoneNote': 'Important: remember this code to reopen your compartment.',
   'pin.phone': '{note} Write it down or take a photo — you need it to open the compartment for the whole rental. You can also find it under Locker orders in the Lock.R app.',
   'pin.phoneWithAccount': '{note} Write it down or take a photo — you need it to open the compartment for the whole rental. You can also find it under Locker orders in the Lock.R app (sign in with {phone}).',
@@ -73,6 +73,7 @@ export default {
   // ─── OTP ───
   'otp.title': 'Verify code',
   'otp.sentTo': 'Code sent to {target}',
+  'otp.emailCheckInbox': 'Can\'t find the code? Check the Updates tab or Spam.',
   'otp.label': 'Enter the 6-digit code',
   'otp.resend': 'Resend code',
   'otp.resendIn': 'Resend code in {s}s',

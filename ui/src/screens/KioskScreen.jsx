@@ -649,6 +649,7 @@ function OtpScreen({ go, next = 'boxes', back, email, setJwt, setTempToken, setU
       <p className="subtitle">
         {t('otp.sentTo', { target: <strong>{email}</strong> })}
       </p>
+      <p className="otp-inbox-hint"><Mail size={16} /> {t('otp.emailCheckInbox')}</p>
       <div className="form-group">
         <label>{t('otp.label')}</label>
         <input className="input" value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
