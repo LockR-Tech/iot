@@ -109,6 +109,36 @@ class CameraHttpGuardTest(unittest.TestCase):
         query = f"drone={DRONE}&exp={exp}&sig={camera_token.signature(SECRET, DRONE, exp)}"
         self.assertEqual(self.get(f"/status?{query}", tunnel_request=True)[0], 404)
 
+    def test_falls_back_to_device_key_when_camera_secret_is_blank(self):
+        import time
+        from lockr_drone.config import Settings
+
+        settings = Settings(
+            drone_id=DRONE,
+            mavlink_port="/dev/ttyACM0",
+            mavlink_baud=115200,
+            message_rate_hz=2,
+            publish_interval_s=1,
+            heartbeat_timeout_s=5,
+            stale_after_s=5,
+            mqtt_host="broker.hivemq.com",
+            device_key="per-drone-device-key",
+            camera_tunnel="quick",
+        )
+        self.assertEqual(settings.effective_camera_stream_secret, "per-drone-device-key")
+        self.assertEqual(settings.problems(mqtt=True), [])
+
+        prev = StreamHandler.settings
+        try:
+            StreamHandler.settings = settings
+            exp = int(time.time()) + 600
+            query = f"drone={DRONE}&exp={exp}&sig={camera_token.signature('per-drone-device-key', DRONE, exp)}"
+            status, body = self.get(f"/snapshot.jpg?{query}", tunnel_request=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(body.startswith(b"\xff\xd8"))
+        finally:
+            StreamHandler.settings = prev
+
 
 if __name__ == "__main__":
     unittest.main()

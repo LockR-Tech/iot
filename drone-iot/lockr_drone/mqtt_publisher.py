@@ -162,6 +162,7 @@ class MqttPublisher:
                 "hardware": "drone",
                 "ipAddress": pi.get("ipAddress"),
                 "cameraStreamUrl": pi.get("cameraStreamUrl"),
+                "cameraPublicUrl": pi.get("cameraPublicUrl"),
                 "slaves": [],
                 "timestamp": datetime.now(timezone.utc).isoformat()
             })

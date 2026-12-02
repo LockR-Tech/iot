@@ -106,48 +106,127 @@ class CameraCapture:
             log.warning("Không thể khởi tạo ArUco detector: %s", e)
             self.detector = None
 
+    @staticmethod
+    def _find_csi_camera_num():
+        """Trả về index camera CSI trong Picamera2, bỏ qua camera USB (uvcvideo)."""
+        if not PICAMERA2_AVAILABLE:
+            return None
+        try:
+            infos = Picamera2.global_camera_info() or []
+        except Exception as e:
+            log.debug("Không lấy được danh sách Picamera2: %s", e)
+            return None
+        for idx, info in enumerate(infos):
+            cam_id = str(info.get("Id", "")).lower()
+            model = str(info.get("Model", "")).lower()
+            if "usb" in cam_id or "uvc" in cam_id or "usb" in model:
+                continue
+            return info.get("Num", idx)
+        return None
+
+    def _open_csi_camera(self) -> bool:
+        csi_num = self._find_csi_camera_num()
+        if csi_num is None:
+            return False
+        picam = None
+        try:
+            picam = Picamera2(csi_num)
+            video_config = picam.create_video_configuration(
+                main={"size": (self.width, self.height), "format": "RGB888"},
+                controls={"FrameRate": self.fps}
+            )
+            picam.configure(video_config)
+            picam.start()
+            self.picam2 = picam
+            self.mode = "picamera2"
+            log.info("Đã mở camera CSI #%s qua Picamera2 (%dx%d @ %d fps)",
+                     csi_num, self.width, self.height, self.fps)
+            return True
+        except Exception as e:
+            log.warning("Không mở được Picamera2 CSI: %s. Thử OpenCV...", e)
+            if picam is not None:
+                try:
+                    picam.close()
+                except Exception:
+                    pass
+            self.picam2 = None
+            return False
+
+    def _open_usb_camera(self) -> bool:
+        if not OPENCV_AVAILABLE:
+            return False
+
+        candidates = []
+        for idx in (self.device_index, 0, 1, 2, 3):
+            if idx not in candidates:
+                candidates.append(idx)
+
+        v4l2_backend = getattr(cv2, "CAP_V4L2", None)
+        for idx in candidates:
+            for fmt in ("MJPG", "YUYV"):
+                cap = None
+                try:
+                    cap = cv2.VideoCapture(idx, v4l2_backend) if v4l2_backend is not None else cv2.VideoCapture(idx)
+                    if not cap.isOpened():
+                        cap.release()
+                        continue
+
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fmt))
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                    cap.set(cv2.CAP_PROP_FPS, self.fps)
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+                    got_frame = False
+                    for _ in range(5):
+                        ret, frame = cap.read()
+                        if ret and frame is not None and frame.size > 0:
+                            got_frame = True
+                            break
+                        time.sleep(0.05)
+
+                    if got_frame:
+                        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        self.cap = cap
+                        self.mode = "opencv"
+                        log.info("Đã mở camera USB qua OpenCV V4L2 (/dev/video%d, %s, %dx%d @ %d fps)",
+                                 idx, fmt, actual_w, actual_h, self.fps)
+                        return True
+
+                    cap.release()
+                except Exception as e:
+                    log.debug("Thử mở USB camera /dev/video%d (%s) thất bại: %s", idx, fmt, e)
+                    if cap is not None:
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+
+        self.cap = None
+        return False
+
+    def _open_camera(self) -> bool:
+        if self._open_csi_camera():
+            return True
+        if self._open_usb_camera():
+            return True
+        self.mode = "none"
+        return False
+
     def start(self):
         self.running = True
 
-        # 1. Thử Picamera2 trước (chuẩn cho CSI camera trên Pi 5 như IMX219)
-        if PICAMERA2_AVAILABLE:
-            try:
-                self.picam2 = Picamera2()
-                video_config = self.picam2.create_video_configuration(
-                    main={"size": (self.width, self.height), "format": "RGB888"},
-                    controls={"FrameRate": self.fps}
-                )
-                self.picam2.configure(video_config)
-                self.picam2.start()
-                self.mode = "picamera2"
-                log.info("Đã mở camera CSI qua Picamera2 (%dx%d @ %d fps)", self.width, self.height, self.fps)
-            except Exception as e:
-                log.warning("Không mở được Picamera2 CSI: %s. Thử OpenCV...", e)
-                self.picam2 = None
-
-        # 2. Nếu không có Picamera2, thử OpenCV V4L2 (USB Camera)
-        if self.mode == "none" and OPENCV_AVAILABLE:
-            try:
-                self.cap = cv2.VideoCapture(self.device_index)
-                if self.cap.isOpened():
-                    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                    self.cap.set(cv2.CAP_PROP_FPS, self.fps)
-                    self.mode = "opencv"
-                    log.info("Đã mở camera USB qua OpenCV index %d", self.device_index)
-                else:
-                    self.cap = None
-            except Exception as e:
-                log.warning("Không mở được camera USB OpenCV: %s", e)
-                self.cap = None
-
-        if self.mode == "none":
-            log.info("Chạy chế độ camera mẫu/chờ (standby test pattern).")
+        if not self._open_camera():
+            log.info("Chạy chế độ camera mẫu/chờ (standby test pattern), sẽ tự thử kết nối lại.")
 
         t = threading.Thread(target=self._capture_loop, daemon=True, name="camera-capture")
         t.start()
 
     def _capture_loop(self):
+        consecutive_failures = 0
+        last_reconnect_attempt = time.monotonic()
+
         while self.running:
             frame_bytes = None
 
@@ -163,17 +242,41 @@ class CameraCapture:
                         mem = io.BytesIO()
                         self.picam2.capture_file(mem, format="jpeg")
                         frame_bytes = mem.getvalue()
+                    consecutive_failures = 0
                 except Exception as ex:
+                    consecutive_failures += 1
                     log.debug("Lỗi capture Picamera2: %s", ex)
 
             # Capture từ OpenCV USB
             elif self.mode == "opencv" and self.cap and self.cap.isOpened():
                 try:
                     ret, frame_bgr = self.cap.read()
-                    if ret:
+                    if ret and frame_bgr is not None and frame_bgr.size > 0:
                         frame_bytes = self._process_frame_and_annotate(frame_bgr)
+                        consecutive_failures = 0
+                    else:
+                        consecutive_failures += 1
                 except Exception as ex:
+                    consecutive_failures += 1
                     log.debug("Lỗi capture OpenCV: %s", ex)
+
+                if consecutive_failures >= 15:
+                    log.warning("Mất tín hiệu camera USB (%d frame lỗi liên tiếp) — đang mở lại...",
+                                consecutive_failures)
+                    try:
+                        self.cap.release()
+                    except Exception:
+                        pass
+                    self.cap = None
+                    self.mode = "none"
+                    consecutive_failures = 0
+                    last_reconnect_attempt = 0.0
+
+            elif self.mode == "none":
+                now = time.monotonic()
+                if now - last_reconnect_attempt >= 3.0:
+                    last_reconnect_attempt = now
+                    self._open_camera()
 
             # Fallback nếu chưa có camera
             if frame_bytes is None:
@@ -494,7 +597,11 @@ class StreamHandler(BaseHTTPRequestHandler):
         if not camera_token.is_tunnel_request(self.headers):
             return True, None
         settings = self.settings
-        secret = getattr(settings, "camera_stream_secret", "") if settings else ""
+        secret = (
+            getattr(settings, "effective_camera_stream_secret", "")
+            or getattr(settings, "camera_stream_secret", "")
+            or getattr(settings, "device_key", "")
+        ) if settings else ""
         drone_id = getattr(settings, "drone_id", "") if settings else ""
         max_ttl = getattr(settings, "camera_max_link_ttl_s", camera_token.DEFAULT_MAX_TTL_S) if settings else 3600
         ok, reason, exp = camera_token.check(query, secret, drone_id, max_ttl_s=max_ttl)

@@ -116,6 +116,11 @@ class Settings:
             camera_max_link_ttl_s=int(os.getenv("CAMERA_MAX_LINK_TTL_S", 3600)),
         )
 
+    @property
+    def effective_camera_stream_secret(self) -> str:
+        """Khoá ký link camera qua tunnel: ưu tiên DRONE_CAMERA_STREAM_SECRET, nếu trống thì dùng DEVICE_KEY của drone."""
+        return self.camera_stream_secret or self.device_key
+
     def problems(self, mqtt: bool = True) -> list[str]:
         problems = []
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", self.drone_id):
@@ -131,9 +136,9 @@ class Settings:
                 problems.append("cần DEVICE_KEY (ký bản tin) hoặc tài khoản broker riêng")
             if self.mqtt_password and not self.mqtt_tls:
                 problems.append("có MQTT_PASSWORD thì phải bật MQTT_TLS")
-        if (self.camera_public_url or self.camera_tunnel == "quick") and not self.camera_stream_secret:
+        if (self.camera_public_url or self.camera_tunnel == "quick") and not self.effective_camera_stream_secret:
             problems.append("mở camera ra Internet (CAMERA_PUBLIC_URL / CAMERA_TUNNEL=quick) thì phải có "
-                            "DRONE_CAMERA_STREAM_SECRET — không thì ai cũng xem được camera")
+                            "DRONE_CAMERA_STREAM_SECRET hoặc DEVICE_KEY — không thì ai cũng xem được camera")
         if self.camera_public_url and not self.camera_public_url.startswith("https://"):
             problems.append("CAMERA_PUBLIC_URL phải là https://…")
         if self.camera_tunnel not in ("off", "quick"):

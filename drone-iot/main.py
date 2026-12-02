@@ -140,6 +140,7 @@ def main() -> int:
 
     # Khởi động camera streamer ngầm tích hợp ArUco Vision (phát tại /stream.mjpg và /api/status)
     camera_server = None
+    quick_tunnel = None
     if not args.no_camera:
         camera_server = CameraStreamerServer(
             port=args.camera_port,
@@ -150,11 +151,10 @@ def main() -> int:
         )
         camera_server.start()
         # F1-G16: camera ra Internet qua Cloudflare Tunnel (link ký có hạn do backend cấp).
-        quick = None
-        if settings.camera_tunnel == "quick" and settings.camera_stream_secret:
-            quick = tunnel.QuickTunnel(args.camera_port)
-            quick.start()
-        tunnel.configure(settings.camera_public_url, quick)
+        if settings.camera_tunnel == "quick" and settings.effective_camera_stream_secret:
+            quick_tunnel = tunnel.QuickTunnel(args.camera_port)
+            quick_tunnel.start()
+        tunnel.configure(settings.camera_public_url, quick_tunnel)
 
     if publisher is not None:
         publisher.delivery_command_listener = tracker.handle_command
@@ -216,6 +216,8 @@ def main() -> int:
                 break
     finally:
         reader.stop()
+        if quick_tunnel is not None:
+            quick_tunnel.stop()
         if camera_server is not None:
             camera_server.stop()
         if publisher is not None:
