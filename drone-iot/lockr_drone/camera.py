@@ -1,13 +1,14 @@
-"""Camera Streamer tích hợp AI thị giác ArUco cho Drone (MJPEG Stream).
+"""Camera Streamer tích hợp nhận diện mã ArUco cho Drone (MJPEG Stream).
 Hỗ trợ cả Raspberry Pi CSI Camera (Picamera2 trên Pi 5) và USB Camera (OpenCV V4L2).
-Tự động phát video tại http://0.0.0.0:8080/stream.mjpg cho Web Admin xem trực tiếp kèm HUD nhận diện.
-Mỗi frame: dò mọi mã ArUco, chuyển cho `DeliveryTracker` — chỉ mã của ô đích trong nhiệm vụ đang giao,
+Tự động phát video tại http://0.0.0.0:8080/stream.mjpg cho Web Admin và App KTV xem trực tiếp kèm HUD.
+Mỗi frame: dò mọi mã ArUco khi có nhiệm vụ, chuyển cho `DeliveryTracker` — chỉ mã của ô đích trong nhiệm vụ đang giao,
 ổn định đủ lâu, mới thành MARKER_DETECTED gửi backend (backend gửi lệnh mở nắp trượt cho tủ).
 """
 import io
 import json
 import logging
 import os
+import socket
 import threading
 import time
 import uuid
@@ -34,16 +35,19 @@ except Exception:
 
 
 class CameraCapture:
-    def __init__(self, device_index=0, width=640, height=480, fps=20, on_marker_detected=None,
-                 tracker=None, dictionary="DICT_4X4_50", marker_size_m=0.08):
+    def __init__(self, device_index=0, width=640, height=480, fps=30, on_marker_detected=None,
+                 tracker=None, dictionary="DICT_4X4_50", marker_size_m=0.08, jpeg_quality=60):
         self.device_index = device_index
         self.width = width
         self.height = height
-        self.fps = fps
+        self.fps = max(5, int(fps))
+        self.jpeg_quality = max(30, min(95, int(jpeg_quality)))
         self.picam2 = None
         self.cap = None
         self.lock = threading.Lock()
+        self.frame_cond = threading.Condition(self.lock)
         self.current_frame = None
+        self.frame_seq = 0
         self.running = False
         self.mode = "none"
         # on_marker_detected(payload): gửi bản tin MARKER_DETECTED mà tracker quyết định.
@@ -131,9 +135,14 @@ class CameraCapture:
         picam = None
         try:
             picam = Picamera2(csi_num)
+            frame_us = max(16667, int(1_000_000 // max(1, self.fps)))
             video_config = picam.create_video_configuration(
                 main={"size": (self.width, self.height), "format": "RGB888"},
-                controls={"FrameRate": self.fps}
+                buffer_count=4,
+                controls={
+                    "FrameRate": self.fps,
+                    "FrameDurationLimits": (frame_us, frame_us),
+                },
             )
             picam.configure(video_config)
             picam.start()
@@ -226,8 +235,10 @@ class CameraCapture:
     def _capture_loop(self):
         consecutive_failures = 0
         last_reconnect_attempt = time.monotonic()
+        frame_interval = 1.0 / max(1, self.fps)
 
         while self.running:
+            loop_t0 = time.monotonic()
             frame_bytes = None
 
             # Capture từ Picamera2
@@ -279,20 +290,29 @@ class CameraCapture:
                     self._open_camera()
 
             # Fallback nếu chưa có camera
-            if frame_bytes is None:
+            is_fallback = frame_bytes is None
+            if is_fallback:
                 frame_bytes = self._generate_fallback_jpeg()
 
-            with self.lock:
+            with self.frame_cond:
                 self.current_frame = frame_bytes
+                self.frame_seq += 1
+                self.frame_cond.notify_all()
 
-            time.sleep(1.0 / self.fps)
+            # Chỉ ngủ phần thời gian còn dư của chu kỳ frame: khi Picamera2/V4L2 tự giữ nhịp
+            # theo cảm biến thì không cộng thêm độ trễ giả tạo.
+            target_interval = 0.2 if is_fallback else frame_interval
+            remaining = target_interval - (time.monotonic() - loop_t0)
+            if remaining > 0.001:
+                time.sleep(remaining)
 
     def _process_frame_and_annotate(self, frame_bgr):
         detections = []          # [(id, (x, y, z))] — mọi marker thấy trong frame
         corners = None
         ids = None
+        need_aruco = self.detector is not None and (self.tracker is None or self.tracker.target is not None)
 
-        if self.detector is not None:
+        if need_aruco:
             try:
                 gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
                 corners, ids, _ = self.detector.detectMarkers(gray)
@@ -337,7 +357,7 @@ class CameraCapture:
 
         self._draw_hud(draw_frame, found_id)
 
-        ret_enc, buffer = cv2.imencode(".jpg", draw_frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+        ret_enc, buffer = cv2.imencode(".jpg", draw_frame, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])
         return buffer.tobytes() if ret_enc else None
 
     @staticmethod
@@ -362,9 +382,11 @@ class CameraCapture:
         cv2.line(frame, (cx, cy + 7), (cx, cy + 24), reticle_color, 1, cv2.LINE_AA)
 
         # 2. Top-Left: Minimal Cam Label
-        self._draw_pill(frame, 12, 10, 108, 34, bg_color=(20, 20, 20), alpha=0.7)
+        cam_label = "DRONE CAM"
+        (lw, _), _ = cv2.getTextSize(cam_label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        self._draw_pill(frame, 12, 10, 34 + lw + 10, 34, bg_color=(20, 20, 20), alpha=0.7)
         cv2.circle(frame, (23, 22), 4, (0, 255, 0), -1, cv2.LINE_AA)
-        cv2.putText(frame, "AI VISION", (34, 26),
+        cv2.putText(frame, cam_label, (34, 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1, cv2.LINE_AA)
 
         # 3. Top-Right: Clean Status Pill
@@ -468,8 +490,17 @@ class CameraCapture:
         with self.lock:
             return self.current_frame
 
+    def wait_for_frame(self, last_seq: int, timeout: float = 1.0):
+        """Chờ khung hình mới hơn `last_seq` để phát ngay khi có, không gửi trùng và không trễ vì sleep."""
+        with self.frame_cond:
+            if self.frame_seq == last_seq and self.running:
+                self.frame_cond.wait(timeout=timeout)
+            return self.current_frame, self.frame_seq
+
     def stop(self):
-        self.running = False
+        with self.frame_cond:
+            self.running = False
+            self.frame_cond.notify_all()
         if self.picam2:
             try:
                 self.picam2.stop()
@@ -627,25 +658,39 @@ class StreamHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path in ("/stream.mjpg", "/"):
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
             try:
+                last_seq = -1
                 while True:
                     # Link ký hết hạn ⇒ đóng luồng; app / web đã xin link mới trước lúc này.
                     if expires_at is not None and time.time() > expires_at:
                         break
-                    frame = self.camera_capture.get_frame() if self.camera_capture else None
-                    if frame:
-                        self.wfile.write(b"--frame\r\n")
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Content-Length", str(len(frame)))
-                        self.end_headers()
-                        self.wfile.write(frame)
-                        self.wfile.write(b"\r\n")
-                    time.sleep(0.05)
-            except (ConnectionResetError, BrokenPipeError):
+                    if not self.camera_capture:
+                        time.sleep(0.1)
+                        continue
+                    frame, seq = self.camera_capture.wait_for_frame(last_seq, timeout=1.0)
+                    if not self.camera_capture.running:
+                        break
+                    if frame and seq != last_seq:
+                        last_seq = seq
+                        packet = (
+                            f"--frame\r\n"
+                            f"Content-Type: image/jpeg\r\n"
+                            f"Content-Length: {len(frame)}\r\n\r\n"
+                        ).encode("ascii") + frame + b"\r\n"
+                        self.wfile.write(packet)
+                        self.wfile.flush()
+            except (ConnectionResetError, BrokenPipeError, OSError):
                 pass
         elif path == "/snapshot.jpg":
             frame = self.camera_capture.get_frame() if self.camera_capture else None
@@ -677,6 +722,10 @@ class CameraStreamerServer:
         self.state = state
         self.settings = settings
         self.capture = CameraCapture(
+            width=getattr(settings, "camera_width", 640),
+            height=getattr(settings, "camera_height", 480),
+            fps=getattr(settings, "camera_fps", 30),
+            jpeg_quality=getattr(settings, "camera_jpeg_quality", 60),
             on_marker_detected=on_marker_detected,
             tracker=tracker,
             dictionary=getattr(settings, "aruco_dictionary", "DICT_4X4_50"),

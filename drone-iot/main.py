@@ -1,4 +1,4 @@
-"""Bridge telemetry drone Lock.R: đọc MAVLink từ autopilot, phát camera stream tích hợp AI ArUco và gửi telemetry lên MQTT.
+"""Bridge telemetry drone Lock.R: đọc MAVLink từ autopilot, phát camera stream tích hợp nhận diện ArUco và gửi telemetry lên MQTT.
 
     python main.py             đọc MAVLink, mở camera stream và gửi telemetry lên broker
     python main.py --print     chỉ in telemetry, không gửi MQTT

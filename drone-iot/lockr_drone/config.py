@@ -74,6 +74,10 @@ class Settings:
     camera_public_url: str = ""               # tunnel có tên, vd https://drone-cam.locker-drone.tech
     camera_tunnel: str = "off"                # off | quick (bridge tự chạy cloudflared quick tunnel)
     camera_max_link_ttl_s: int = 3600         # link ký dài hạn hơn chừng này thì không nhận
+    camera_width: int = 640
+    camera_height: int = 480
+    camera_fps: int = 30
+    camera_jpeg_quality: int = 60
 
     @staticmethod
     def from_env() -> "Settings":
@@ -114,6 +118,10 @@ class Settings:
             camera_public_url=os.getenv("CAMERA_PUBLIC_URL", "").strip().rstrip("/"),
             camera_tunnel=os.getenv("CAMERA_TUNNEL", "off").strip().lower(),
             camera_max_link_ttl_s=int(os.getenv("CAMERA_MAX_LINK_TTL_S", 3600)),
+            camera_width=int(os.getenv("CAMERA_WIDTH", 640)),
+            camera_height=int(os.getenv("CAMERA_HEIGHT", 480)),
+            camera_fps=max(5, min(60, int(os.getenv("CAMERA_FPS", 30)))),
+            camera_jpeg_quality=max(30, min(95, int(os.getenv("CAMERA_JPEG_QUALITY", 60)))),
         )
 
     @property
