@@ -79,6 +79,7 @@ class CameraArucoPipelineTest(unittest.TestCase):
 
         self.assertFalse(self.done.wait(0.3))
         self.assertEqual(self.camera.state, "NO_TARGET")
+        self.assertEqual(self.camera.last_detected_id, 23, "HUD vẫn hiện marker nhận diện được dù chưa có nhiệm vụ")
 
 
 if __name__ == "__main__":

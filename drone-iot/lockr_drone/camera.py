@@ -36,17 +36,24 @@ except Exception:
 
 class CameraCapture:
     def __init__(self, device_index=0, width=640, height=480, fps=30, on_marker_detected=None,
-                 tracker=None, dictionary="DICT_4X4_50", marker_size_m=0.08, jpeg_quality=60):
+                 tracker=None, dictionary="DICT_4X4_50", marker_size_m=0.08, jpeg_quality=60,
+                 tunnel_width=480, tunnel_height=360, tunnel_jpeg_quality=48):
         self.device_index = device_index
         self.width = width
         self.height = height
         self.fps = max(5, int(fps))
         self.jpeg_quality = max(30, min(95, int(jpeg_quality)))
+        self.tunnel_width = max(160, int(tunnel_width))
+        self.tunnel_height = max(120, int(tunnel_height))
+        self.tunnel_jpeg_quality = max(25, min(90, int(tunnel_jpeg_quality)))
         self.picam2 = None
         self.cap = None
         self.lock = threading.Lock()
         self.frame_cond = threading.Condition(self.lock)
         self.current_frame = None
+        self.current_tunnel_frame = None
+        self._pending_tunnel_frame = None
+        self._tunnel_clients = 0
         self.frame_seq = 0
         self.running = False
         self.mode = "none"
@@ -293,9 +300,14 @@ class CameraCapture:
             is_fallback = frame_bytes is None
             if is_fallback:
                 frame_bytes = self._generate_fallback_jpeg()
+                tunnel_bytes = frame_bytes
+            else:
+                tunnel_bytes = self._pending_tunnel_frame or frame_bytes
+                self._pending_tunnel_frame = None
 
             with self.frame_cond:
                 self.current_frame = frame_bytes
+                self.current_tunnel_frame = tunnel_bytes
                 self.frame_seq += 1
                 self.frame_cond.notify_all()
 
@@ -310,9 +322,10 @@ class CameraCapture:
         detections = []          # [(id, (x, y, z))] — mọi marker thấy trong frame
         corners = None
         ids = None
-        need_aruco = self.detector is not None and (self.tracker is None or self.tracker.target is not None)
 
-        if need_aruco:
+        # Luôn dò ArUco để hiển thị khung nhận diện + khoảng cách ngay cả khi chưa có nhiệm vụ;
+        # DeliveryTracker tự chặn gửi lệnh mở nắp khi chưa có mục tiêu (NO_TARGET).
+        if self.detector is not None:
             try:
                 gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
                 corners, ids, _ = self.detector.detectMarkers(gray)
@@ -348,6 +361,7 @@ class CameraCapture:
             if self.tracker:
                 self.state = self.tracker.state
                 self.status_message = self.tracker.message
+            need_tunnel_encode = self._tunnel_clients > 0
         found_id = self.last_detected_id
 
         # Vẽ HUD trực tiếp lên khung hình xem live
@@ -356,6 +370,17 @@ class CameraCapture:
             cv2.aruco.drawDetectedMarkers(draw_frame, corners, ids)
 
         self._draw_hud(draw_frame, found_id)
+
+        # Bản gọn cho Cloudflare Tunnel (giảm 2–3x dung lượng để mượt hơn trên Wi-Fi/Internet).
+        self._pending_tunnel_frame = None
+        if need_tunnel_encode:
+            if self.tunnel_width < draw_frame.shape[1] or self.tunnel_height < draw_frame.shape[0]:
+                small = cv2.resize(draw_frame, (self.tunnel_width, self.tunnel_height), interpolation=cv2.INTER_AREA)
+            else:
+                small = draw_frame
+            ok_t, buf_t = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, self.tunnel_jpeg_quality])
+            if ok_t:
+                self._pending_tunnel_frame = buf_t.tobytes()
 
         ret_enc, buffer = cv2.imencode(".jpg", draw_frame, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])
         return buffer.tobytes() if ret_enc else None
@@ -486,16 +511,23 @@ class CameraCapture:
             return buf.tobytes()
         return b""
 
-    def get_frame(self):
+    def register_tunnel_client(self, delta: int):
         with self.lock:
+            self._tunnel_clients = max(0, self._tunnel_clients + delta)
+
+    def get_frame(self, tunnel: bool = False):
+        with self.lock:
+            if tunnel and self.current_tunnel_frame:
+                return self.current_tunnel_frame
             return self.current_frame
 
-    def wait_for_frame(self, last_seq: int, timeout: float = 1.0):
+    def wait_for_frame(self, last_seq: int, timeout: float = 1.0, tunnel: bool = False):
         """Chờ khung hình mới hơn `last_seq` để phát ngay khi có, không gửi trùng và không trễ vì sleep."""
         with self.frame_cond:
             if self.frame_seq == last_seq and self.running:
                 self.frame_cond.wait(timeout=timeout)
-            return self.current_frame, self.frame_seq
+            frame = self.current_tunnel_frame if (tunnel and self.current_tunnel_frame) else self.current_frame
+            return frame, self.frame_seq
 
     def stop(self):
         with self.frame_cond:
@@ -658,8 +690,12 @@ class StreamHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path in ("/stream.mjpg", "/"):
+            is_tunnel = camera_token.is_tunnel_request(self.headers)
             try:
                 self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                if is_tunnel:
+                    # Giữ bộ đệm gửi TCP nhỏ để không dồn hàng chục khung cũ gây trễ hình khi Wi-Fi chậm.
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
             except Exception:
                 pass
             self.send_response(200)
@@ -669,6 +705,8 @@ class StreamHandler(BaseHTTPRequestHandler):
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
+            if is_tunnel and self.camera_capture:
+                self.camera_capture.register_tunnel_client(1)
             try:
                 last_seq = -1
                 while True:
@@ -678,7 +716,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                     if not self.camera_capture:
                         time.sleep(0.1)
                         continue
-                    frame, seq = self.camera_capture.wait_for_frame(last_seq, timeout=1.0)
+                    frame, seq = self.camera_capture.wait_for_frame(last_seq, timeout=1.0, tunnel=is_tunnel)
                     if not self.camera_capture.running:
                         break
                     if frame and seq != last_seq:
@@ -692,6 +730,9 @@ class StreamHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
             except (ConnectionResetError, BrokenPipeError, OSError):
                 pass
+            finally:
+                if is_tunnel and self.camera_capture:
+                    self.camera_capture.register_tunnel_client(-1)
         elif path == "/snapshot.jpg":
             frame = self.camera_capture.get_frame() if self.camera_capture else None
             if frame:
@@ -726,6 +767,9 @@ class CameraStreamerServer:
             height=getattr(settings, "camera_height", 480),
             fps=getattr(settings, "camera_fps", 30),
             jpeg_quality=getattr(settings, "camera_jpeg_quality", 60),
+            tunnel_width=getattr(settings, "camera_tunnel_width", 480),
+            tunnel_height=getattr(settings, "camera_tunnel_height", 360),
+            tunnel_jpeg_quality=getattr(settings, "camera_tunnel_jpeg_quality", 48),
             on_marker_detected=on_marker_detected,
             tracker=tracker,
             dictionary=getattr(settings, "aruco_dictionary", "DICT_4X4_50"),

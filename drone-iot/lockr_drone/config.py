@@ -78,6 +78,9 @@ class Settings:
     camera_height: int = 480
     camera_fps: int = 30
     camera_jpeg_quality: int = 60
+    camera_tunnel_width: int = 480
+    camera_tunnel_height: int = 360
+    camera_tunnel_jpeg_quality: int = 48
 
     @staticmethod
     def from_env() -> "Settings":
@@ -122,6 +125,9 @@ class Settings:
             camera_height=int(os.getenv("CAMERA_HEIGHT", 480)),
             camera_fps=max(5, min(60, int(os.getenv("CAMERA_FPS", 30)))),
             camera_jpeg_quality=max(30, min(95, int(os.getenv("CAMERA_JPEG_QUALITY", 60)))),
+            camera_tunnel_width=int(os.getenv("CAMERA_TUNNEL_WIDTH", 480)),
+            camera_tunnel_height=int(os.getenv("CAMERA_TUNNEL_HEIGHT", 360)),
+            camera_tunnel_jpeg_quality=max(25, min(90, int(os.getenv("CAMERA_TUNNEL_JPEG_QUALITY", 48)))),
         )
 
     @property
