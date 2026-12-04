@@ -1406,6 +1406,9 @@ html, body, #root {
 .box-legend .lg.rented { background: #f59e0b; }
 .box-legend .lg.drone { background: #6366f1; }
 .box-legend .lg.offline { background: #ef4444; }
+.box-legend .lg.booked { background: #7c3aed; }
+/* "Ô của bạn": vòng xanh trên nền xanh nhạt như cửa ô, để khác chấm "Đang chọn" xanh đặc */
+.box-legend .lg.yours { background: #dbeafe; box-shadow: inset 0 0 0 2px #3b82f6; }
 
 /* ─── Màn gán bộ điều khiển (Pi chưa phục vụ tủ nào, F3-G12) ─── */
 .setup-card {
