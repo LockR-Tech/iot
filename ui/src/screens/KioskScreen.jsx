@@ -795,6 +795,21 @@ function DoorFace({ box, statusText, selected }) {
   );
 }
 
+// Màn chọn ô hỏi lại trạng thái ô mỗi 5 giây (màn cha đã hỏi thông tin tủ mỗi 3 giây).
+const BOX_REFRESH_MS = 5000;
+
+// Chú thích = đúng các lớp màu cửa ô trên sơ đồ (boxClass + "selected"). Thêm lớp màu mới cho ô thì thêm dòng ở đây,
+// để chú thích không thiếu trạng thái như trước (ô "Đã đặt" có màu tím mà chú thích không có).
+const BOX_LEGEND = [
+  ['available', 'boxes.legend.free'],
+  ['selected', 'boxes.legend.selected'],
+  ['rented', 'boxes.legend.inUse'],
+  ['booked', 'boxes.legend.booked'],
+  ['yours', 'boxes.legend.yours'],
+  ['drone', 'boxes.legend.drone'],
+  ['offline', 'boxes.legend.fault'],
+];
+
 function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, activeLockerId, onReportBox }) {
   const { t } = useT();
   const [boxes, setBoxes] = useState([]);
@@ -819,45 +834,63 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
       && hasCredential;
   };
 
-  const fetchData = useCallback(async () => {
-    setLoading(true); setMsg('');
+  // Số thứ tự lượt tải: lượt cũ về sau lượt mới thì bỏ, không để trạng thái cũ đè trạng thái mới.
+  const fetchSeqRef = useRef(0);
+
+  // `silent`: lượt cập nhật định kỳ — không hiện "Đang tải", không xoá/hiện lỗi, không tải lại đơn của khách.
+  const fetchData = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++fetchSeqRef.current;
+    if (!silent) { setLoading(true); setMsg(''); }
     try {
       const [boxesRes, ordersRes, layoutRes] = await Promise.all([
         api.getAllBoxes(activeLockerId, jwt),
-        jwt ? api.getMyOrders(jwt) : Promise.resolve({ success: true, data: [] }),
+        jwt && !silent ? api.getMyOrders(jwt) : Promise.resolve(null),
         api.getLockerLayout(activeLockerId)
       ]);
-      
+      if (seq !== fetchSeqRef.current) return;
+
       if (boxesRes.success && Array.isArray(boxesRes.data)) {
         let mergedBoxes = boxesRes.data;
         if (layoutRes.success && Array.isArray(layoutRes.data?.cells)) {
           mergedBoxes = mergedBoxes.map(b => {
              const cell = layoutRes.data.cells.find(c => c.boxNumber === b.boxNumber);
-             return { ...b, cellType: cell?.cellType, rowIndex: cell?.rowIndex, colIndex: cell?.colIndex };
+             // Trạng thái lấy theo layout (giống app + web admin): ô tắt hoạt động là "OUT_OF_SERVICE", còn /boxes
+             // trả trạng thái thô "AVAILABLE" ⇒ kiosk từng hiện "Trống" mà bấm đặt lại bị từ chối.
+             return { ...b, status: cell?.status ?? b.status, cellType: cell?.cellType, rowIndex: cell?.rowIndex, colIndex: cell?.colIndex };
           });
         }
         setBoxes(mergedBoxes);
-      } else {
+      } else if (!silent) {
         setMsg(boxesRes.message || t('boxes.loadError'));
       }
-      
-      if (ordersRes.success && Array.isArray(ordersRes.data)) {
+
+      if (ordersRes?.success && Array.isArray(ordersRes.data)) {
         setMyOrders(ordersRes.data);
       }
     } catch (e) {
-      setMsg(t('common.serverErrorAlt'));
+      if (!silent) setMsg(t('common.serverErrorAlt'));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [activeLockerId, jwt]);
 
+  // Tải ngay khi vào màn, rồi cập nhật trạng thái ô định kỳ: trước đây chỉ tải một lần nên đứng lâu ở màn này
+  // thì sơ đồ lệch với tủ thật (ô vừa được đặt qua app vẫn hiện "Trống", ô vừa trả vẫn hiện "Đã đặt"…).
   useEffect(() => {
-    let ignore = false;
-    fetchData().then(() => {
-      if (ignore) return;
-    });
-    return () => { ignore = true; };
+    fetchData();
+    const id = setInterval(() => fetchData({ silent: true }), BOX_REFRESH_MS);
+    return () => clearInterval(id);
   }, [fetchData]);
+
+  // Ô đang chọn không còn trống (người khác vừa đặt, ô báo lỗi…) ⇒ bỏ chọn và báo khách chọn ô khác.
+  useEffect(() => {
+    if (!selectedBox) return;
+    const current = boxes.find(b => (b.boxId ?? b.id) === selectedBox.boxId);
+    if (current && String(current.status || '').toUpperCase() !== 'AVAILABLE') {
+      setSelectedBox(null);
+      notify(t('boxes.selectedGone', { n: selectedBox.boxNumber }), { tone: 'warn' });
+    }
+  }, [boxes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle Box Click
   const handleBoxClick = (box, isAvail, myOrder) => {
@@ -901,15 +934,30 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
       return;
     }
     if (!(await ask(t('manage.endAsk'), { tone: 'warn', title: t('end.title'), confirmText: t('end.confirm'), cancelText: t('end.cancel') }))) return;
+    // Lỗi trạng thái đơn của backend là câu tiếng Anh chung chung ⇒ thay bằng câu của kiosk; lỗi khác (chưa trả phí
+    // quá giờ, ô đang chờ KTV…) backend đã viết cho khách đọc nên giữ nguyên.
+    const failText = (res) => (res?.code === 'ORDER_STATUS_INVALID' ? null : res?.data?.message || res?.message) || t('manage.endFail');
     setManageLoading(true);
     try {
+      // Đơn thuê đã trả tiền mà chưa bấm "đã cất đồ" vẫn là INITIALIZED (ô hiện "Đã đặt"), trong khi backend chỉ
+      // kết thúc thuê từ STORING/RETURNED ⇒ trước đây báo "Order status does not allow this action". Chốt bước
+      // cất đồ trước (PUT /confirm, như nút xác nhận sau khi bỏ đồ), rồi mới kết thúc thuê.
+      if (String(order.status || '').toUpperCase() === 'INITIALIZED') {
+        const confirmRes = await api.confirmOrder(jwt, order.id);
+        if (!confirmRes.success) {
+          notify(failText(confirmRes), { tone: 'error' });
+          return;
+        }
+      }
       const res = await api.endRental(jwt, order.id);
       if (res.success) {
         notify(t('manage.ended'), { tone: 'success', title: t('manage.endedTitle') });
         setManageBox(null);
         await fetchData();
       } else {
-        notify(res.data?.message || res.message || t('manage.endFail'), { tone: 'error' });
+        notify(failText(res), { tone: 'error' });
+        // Bước cất đồ có thể đã chốt (đơn sang "đang thuê") ⇒ tải lại để hộp quản lý / sơ đồ đúng trạng thái mới.
+        await fetchData();
       }
     } catch (e) {
       notify(t('common.netRetry'), { tone: 'error', title: t('common.netTitle') });
@@ -968,11 +1016,9 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
           )}
 
           <div className="box-legend">
-            <span><i className="lg available" />{t('boxes.legend.free')}</span>
-            <span><i className="lg selected" />{t('boxes.legend.selected')}</span>
-            <span><i className="lg rented" />{t('boxes.legend.inUse')}</span>
-            <span><i className="lg drone" />{t('boxes.legend.drone')}</span>
-            <span><i className="lg offline" />{t('boxes.legend.fault')}</span>
+            {BOX_LEGEND.map(([cls, key]) => (
+              <span key={cls}><i className={`lg ${cls}`} />{t(key)}</span>
+            ))}
           </div>
 
           <div className={`box-picked ${selectedBox ? 'on' : ''}`}>
