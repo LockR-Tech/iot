@@ -263,6 +263,11 @@ export default {
   'report.status.reported': 'Already reported',
   'report.status.drone': 'Drone',
   'report.status.tap': 'Tap to select',
+  'report.status.free': 'Free',
+  'report.status.inUse': 'In use',
+  'report.status.booked': 'Reserved',
+  'report.status.maintenance': 'Under maintenance',
+  'report.underMaintenance': '{box} is under maintenance and our technician already knows — no need to report it. If another compartment has a problem, tap that one.',
 
   // ─── Open with a code ───
   'staff.title': 'Open Locker (code / QR)',
