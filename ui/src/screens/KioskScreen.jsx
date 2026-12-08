@@ -1871,6 +1871,23 @@ const REPORT_REASONS = [
 ];
 const WHOLE_LOCKER = 'LOCKER';
 
+// Ô đang ngưng dùng / bảo trì / vệ sinh: KTV hoặc admin đã chủ động đưa ra khỏi phục vụ, ô không chứa đồ của
+// khách ⇒ không cho báo (backend cũng từ chối). Trước đây màn này hiện mọi ô là "Chạm để chọn" nên khách báo
+// được ô đang bảo trì, KTV không xác nhận thì ô lại quay về bảo trì (F3-G25).
+const REPORT_MAINTENANCE_STATUSES = ['OUT_OF_SERVICE', 'MAINTENANCE', 'OFFLINE', 'CLEANING'];
+
+// Trạng thái hiện trên cửa ô ở màn báo hư — cùng cách gọi với màn chọn ô. `blocked` = không chọn được.
+function reportBoxStatus(box) {
+  const status = String(box.status || '').toUpperCase();
+  if (['FAULT', 'PENDING_CHECK'].includes(status)) return { key: 'report.status.reported', cls: 'reported' };
+  if (REPORT_MAINTENANCE_STATUSES.includes(status)) return { key: 'report.status.maintenance', cls: 'offline', blocked: true };
+  if (box.cellType === 'DRONE' || box.type === 'DRONE') return { key: 'report.status.drone' };
+  if (['RENTED', 'OCCUPIED', 'STORING'].includes(status)) return { key: 'report.status.inUse' };
+  if (['BOOKED', 'RESERVED'].includes(status)) return { key: 'report.status.booked' };
+  if (status === 'AVAILABLE') return { key: 'report.status.free' };
+  return { key: 'report.status.tap' };
+}
+
 function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initialBoxId, showSuccess }) {
   const { t } = useT();
   const [boxes, setBoxes] = useState([]);
@@ -1898,11 +1915,26 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
   const layout = boxPlacement(boxes);
   const ordered = layout ? boxes : [...boxes].sort((a, b) => (a.boxNumber ?? 0) - (b.boxNumber ?? 0));
   const targetBox = target && target !== WHOLE_LOCKER ? boxes.find(b => b.boxId === target) : null;
+  const targetBlocked = Boolean(targetBox && reportBoxStatus(targetBox).blocked);
+
+  // Mở màn báo hư kèm sẵn một ô (initialBoxId) mà ô đó đang bảo trì ⇒ bỏ chọn, để khách chọn ô khác.
+  useEffect(() => {
+    if (targetBlocked) setTarget(null);
+  }, [targetBlocked]);
+
+  const pickBox = (box, st) => {
+    if (st.blocked) {
+      setMsg(t('report.underMaintenance', { box: t('common.boxN', { n: box.boxNumber }) }));
+      return;
+    }
+    setMsg('');
+    setTarget(box.boxId);
+  };
   const whereIn = (lang) => (target === WHOLE_LOCKER
     ? translate(lang, 'report.whole')
     : targetBox ? translate(lang, 'common.boxN', { n: targetBox.boxNumber }) : null);
   const where = target === WHOLE_LOCKER ? t('report.whole') : targetBox ? t('common.boxN', { n: targetBox.boxNumber }) : null;
-  const canSend = Boolean(target && reason) && !sending;
+  const canSend = Boolean(target && reason) && !targetBlocked && !sending;
 
   const submit = async () => {
     if (!canSend) return;
@@ -1973,16 +2005,15 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
           {loading && <p className="boxes-loading"><Loader2 size={20} style={{ animation: 'spin 0.6s linear infinite' }} />{t('common.loading')}</p>}
           <Cabinet layout={layout}>
             {ordered.map(box => {
-              const isDrone = box.cellType === 'DRONE';
-              const status = String(box.status || '').toUpperCase();
-              const already = ['FAULT', 'PENDING_CHECK'].includes(status);
+              const st = reportBoxStatus(box);
               const sel = target === box.boxId;
               return (
                 <button key={box.boxId} style={layout?.place.get(box.boxId)}
-                  className={`box-item report-box ${sel ? 'selected' : ''} ${already ? 'reported' : ''}`}
-                  onClick={() => setTarget(box.boxId)}>
+                  className={`box-item report-box ${sel ? 'selected' : ''} ${st.cls || ''}`}
+                  aria-disabled={st.blocked ? true : undefined}
+                  onClick={() => pickBox(box, st)}>
                   <DoorFace box={box} selected={sel}
-                    statusText={sel ? t('report.status.selected') : already ? t('report.status.reported') : isDrone ? t('report.status.drone') : t('report.status.tap')} />
+                    statusText={sel ? t('report.status.selected') : t(st.key)} />
                 </button>
               );
             })}

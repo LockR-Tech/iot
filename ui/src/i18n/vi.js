@@ -264,6 +264,11 @@ export default {
   'report.status.reported': 'Đã có báo lỗi',
   'report.status.drone': 'Ô drone',
   'report.status.tap': 'Chạm để chọn',
+  'report.status.free': 'Trống',
+  'report.status.inUse': 'Đang dùng',
+  'report.status.booked': 'Đã đặt',
+  'report.status.maintenance': 'Đang bảo trì',
+  'report.underMaintenance': '{box} đang bảo trì, kỹ thuật viên đã nắm — không cần báo. Gặp sự cố ở ô khác thì chạm vào ô đó.',
 
   // ─── Mở tủ bằng mã ───
   'staff.title': 'Mở Tủ (OTP / QR)',

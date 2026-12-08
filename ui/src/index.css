@@ -1217,6 +1217,9 @@ html, body, #root {
 .box-item.report-box .box-status { background: var(--bg-card-hover); color: var(--text-muted); }
 .box-item.report-box.reported { border-color: rgba(239,68,68,0.35); }
 .box-item.report-box.reported .box-status { background: rgba(239,68,68,0.12); color: #dc2626; }
+/* Ô đang bảo trì ở màn báo hư: cùng kiểu "Bảo trì" của màn chọn ô (sọc xám, nhãn đỏ), không chọn được. */
+.box-item.report-box.offline { cursor: not-allowed; }
+.box-item.report-box.offline .box-status { background: rgba(239,68,68,0.12); color: #dc2626; }
 .box-item.report-box.selected { border-color: #ef4444; background: linear-gradient(180deg, rgba(239,68,68,0.10) 0%, rgba(239,68,68,0.22) 100%); color: #b91c1c; box-shadow: 0 14px 28px rgba(239,68,68,0.22); }
 .box-item.report-box.selected .box-icon { color: #ef4444; }
 
@@ -1394,6 +1397,7 @@ html, body, #root {
 .cabinet .box-item.report-box .box-status { background: #e2e8f0; color: #475569; }
 .cabinet .box-item.report-box.reported { border-color: #fca5a5; }
 .cabinet .box-item.report-box.reported .box-status { background: #fee2e2; color: #b91c1c; }
+.cabinet .box-item.report-box.offline .box-status { background: #fee2e2; color: #b91c1c; }
 .cabinet .box-item.report-box.selected { border-color: #dc2626; background: linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%); box-shadow: 0 0 0 3px #ef4444, 0 10px 22px rgba(220, 38, 38, 0.35); }
 .cabinet .box-item.report-box.selected .box-status { background: #dc2626; color: #fff; }
 .cabinet .box-item.report-box.selected .door-check { background: #dc2626; }
