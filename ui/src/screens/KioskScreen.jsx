@@ -35,6 +35,37 @@ const INITIAL_LOCKER_ID = parseInt(urlParams.get('lockerId') || import.meta.env.
 // hoặc đặt VITE_LOCKER_SELECTABLE=true.
 const LOCKER_SELECTABLE = urlParams.get('chonTu') === '1' || import.meta.env.VITE_LOCKER_SELECTABLE === 'true';
 const AUTO_HOME_SEC = 20;
+// F3-G26 — cửa ô quên đóng. Sau khi mở ô, màn hoàn tất theo dõi cảm biến cửa của ô đó (qua sơ đồ tủ tải mỗi
+// 3 giây): cửa còn mở ⇒ dừng đếm ngược, nhắc "Vui lòng đóng cửa ô" và kêu bíp. Giữ tối đa bằng mốc "Báo cửa ô
+// quên đóng sau" của admin (máy chủ báo KTV đúng lúc đó), rồi báo khách là đã gọi KTV và tự về như cũ.
+// Tủ không có cảm biến cửa / không đọc được trạng thái ⇒ giữ nguyên cách cũ.
+const DOOR_WAIT_DEFAULT_SEC = 120;
+const DOOR_CLOSED_HOME_SEC = 5;
+const DOOR_BEEP_EVERY_SEC = 4;
+
+let doorAudio = null;
+// Bíp hai tiếng ngắn bằng Web Audio (không cần file âm thanh). Tủ không có loa / trình duyệt chặn ⇒ im lặng.
+function beepDoor() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    doorAudio = doorAudio || new Ctx();
+    if (doorAudio.state === 'suspended') doorAudio.resume();
+    const start = doorAudio.currentTime;
+    [0, 0.3].forEach(offset => {
+      const osc = doorAudio.createOscillator();
+      const gain = doorAudio.createGain();
+      osc.type = 'square';
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, start + offset);
+      gain.gain.exponentialRampToValueAtTime(0.2, start + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + offset + 0.2);
+      osc.connect(gain).connect(doorAudio.destination);
+      osc.start(start + offset);
+      osc.stop(start + offset + 0.22);
+    });
+  } catch { /* không phát được âm thanh */ }
+}
 
 // ============================================
 // App
@@ -66,6 +97,23 @@ export default function KioskScreen() {
   // Ô chọn sẵn khi mở màn báo hỏng từ hộp "Quản lý ô" (null = khách tự chọn trên sơ đồ).
   const [reportBoxId, setReportBoxId] = useState(null);
   const cdRef = useRef(null);
+  // F3-G26: trạng thái cửa của ô vừa mở trên màn hoàn tất — null (chưa thấy mở / không có cảm biến),
+  // 'open' (đang chờ đóng), 'closed' (đã đóng sau khi mở), 'timeout' (mở quá lâu, đã báo KTV).
+  const [doorState, setDoorState] = useState(null);
+  const doorStateRef = useRef(null);
+  const secRef = useRef(0);
+  const doorOpenSecRef = useRef(0);
+  const [doorWaitSec, setDoorWaitSec] = useState(DOOR_WAIT_DEFAULT_SEC);
+
+  // Mốc "Báo cửa ô quên đóng sau" admin đặt (công khai) — kiosk chờ đúng bằng mốc máy chủ báo KTV.
+  useEffect(() => {
+    let alive = true;
+    api.getPublicSettings('iot').then(res => {
+      const v = Number(res?.data?.['app.iot.door-left-open-alert-seconds']);
+      if (alive && res?.success && Number.isFinite(v) && v > 0) setDoorWaitSec(v);
+    }).catch(() => { /* giữ mặc định */ });
+    return () => { alive = false; };
+  }, []);
 
   // Danh sách tủ cho ô chọn tủ — chỉ khi được phép chọn tủ (chạy thử), kiosk cố định một tủ thì bỏ qua.
   useEffect(() => {
@@ -149,17 +197,60 @@ export default function KioskScreen() {
     setSuccessTitle(title);
     setSuccessMsg(msg);
     setSuccessExtra(extra);
+    doorStateRef.current = null;
+    doorOpenSecRef.current = 0;
+    setDoorState(null);
     go('success');
     // Màn có mã mở ô: để lâu hơn cho khách kịp ghi / chụp lại mã.
-    let sec = extra?.orderPin ? AUTO_HOME_SEC * 2 : AUTO_HOME_SEC;
-    setCountdown(sec);
+    secRef.current = extra?.orderPin ? AUTO_HOME_SEC * 2 : AUTO_HOME_SEC;
+    setCountdown(secRef.current);
     if (cdRef.current) clearInterval(cdRef.current);
     cdRef.current = setInterval(() => {
-      sec--;
-      setCountdown(sec);
-      if (sec <= 0) { clearInterval(cdRef.current); finishSession(); }
+      // Cửa ô vừa mở còn đang mở ⇒ dừng đếm ngược, nhắc đóng cửa (F3-G26).
+      if (doorStateRef.current === 'open') {
+        doorOpenSecRef.current++;
+        if (doorOpenSecRef.current % DOOR_BEEP_EVERY_SEC === 0) beepDoor();
+        return;
+      }
+      secRef.current--;
+      setCountdown(secRef.current);
+      if (secRef.current <= 0) { clearInterval(cdRef.current); finishSession(); }
     }, 1000);
   }, [go, finishSession]);
+
+  // F3-G26: theo dõi cửa ô vừa mở theo sơ đồ tủ (tải lại mỗi 3 giây). Chỉ màn hoàn tất sau khi mở cửa
+  // (`watchDoor`) mới theo dõi; ô chưa từng báo cảm biến (hwState rỗng) thì bỏ qua.
+  useEffect(() => {
+    if (screen !== 'success' || !successExtra?.watchDoor || successExtra.boxNumber == null) return;
+    const cell = lockerInfo?.boxes?.find(c => String(c.boxNumber) === String(successExtra.boxNumber));
+    if (!cell || !cell.hwState) return;
+    const open = cell.doorOpen === true;
+    const prev = doorStateRef.current;
+    if (open && prev !== 'open' && prev !== 'timeout') {
+      doorStateRef.current = 'open';
+      setDoorState('open');
+      beepDoor();
+    } else if (!open && (prev === 'open' || prev === 'timeout')) {
+      doorStateRef.current = 'closed';
+      setDoorState('closed');
+      secRef.current = Math.min(secRef.current, DOOR_CLOSED_HOME_SEC);
+      setCountdown(secRef.current);
+    }
+  }, [screen, successExtra, lockerInfo]);
+
+  // Cửa mở quá mốc admin ⇒ thôi giữ màn: máy chủ đã báo KTV, khách được báo và màn tự về như cũ.
+  useEffect(() => {
+    if (doorState !== 'open') return undefined;
+    const id = setInterval(() => {
+      if (doorStateRef.current === 'open' && doorOpenSecRef.current >= doorWaitSec) {
+        doorStateRef.current = 'timeout';
+        setDoorState('timeout');
+        secRef.current = Math.max(secRef.current, AUTO_HOME_SEC);
+        setCountdown(secRef.current);
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [doorState, doorWaitSec]);
 
   return (
     <div className="kiosk-wrap">
@@ -173,7 +264,7 @@ export default function KioskScreen() {
       {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} />}
       {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} />}
       {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} />}
-      {screen === 'success' && <SuccessScreen goHome={finishSession} title={successTitle} msg={successMsg} extra={successExtra} countdown={countdown} />}
+      {screen === 'success' && <SuccessScreen goHome={finishSession} title={successTitle} msg={successMsg} extra={successExtra} countdown={countdown} doorState={doorState} />}
       <DialogHost />
     </div>
   );
@@ -856,7 +947,7 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
              const cell = layoutRes.data.cells.find(c => c.boxNumber === b.boxNumber);
              // Trạng thái lấy theo layout (giống app + web admin): ô tắt hoạt động là "OUT_OF_SERVICE", còn /boxes
              // trả trạng thái thô "AVAILABLE" ⇒ kiosk từng hiện "Trống" mà bấm đặt lại bị từ chối.
-             return { ...b, status: cell?.status ?? b.status, cellType: cell?.cellType, rowIndex: cell?.rowIndex, colIndex: cell?.colIndex };
+             return { ...b, status: cell?.status ?? b.status, cellType: cell?.cellType, rowIndex: cell?.rowIndex, colIndex: cell?.colIndex, doorOpen: cell?.doorOpen === true };
           });
         }
         setBoxes(mergedBoxes);
@@ -985,7 +1076,7 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
 
   // Tính số ô trống hiện tại để hiển thị
   // Ô DRONE chỉ nhận hàng drone thả (backend: DRONE_CELL_RESTRICTED) nên không tính là ô trống để thuê.
-  const availableCount = displayBoxes.filter(b => b.status === 'AVAILABLE' && b.cellType !== 'DRONE' && b.type !== 'DRONE').length;
+  const availableCount = displayBoxes.filter(b => b.status === 'AVAILABLE' && !b.doorOpen && b.cellType !== 'DRONE' && b.type !== 'DRONE').length;
   const layout = boxPlacement(displayBoxes);
   // Không có toạ độ thật thì xếp theo số ô cho dễ tìm.
   const orderedBoxes = layout ? displayBoxes : [...displayBoxes].sort((a, b) => (a.boxNumber ?? 0) - (b.boxNumber ?? 0));
@@ -1045,7 +1136,9 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
           
           const status = String(box.status || '').toUpperCase();
           const isDrone = box.cellType === 'DRONE' || box.type === 'DRONE';
-          const isAvail = status === 'AVAILABLE' && !isDrone;
+          // Ô trống mà cảm biến báo cửa đang mở: máy chủ không giao cho khách mới tới khi cửa đóng (F3-G26).
+          const doorOpenFree = status === 'AVAILABLE' && !isDrone && box.doorOpen === true;
+          const isAvail = status === 'AVAILABLE' && !isDrone && !doorOpenFree;
           // Chỉ AVAILABLE mới là "Trống". Trạng thái lạ (vd OUT_OF_SERVICE) trước đây rơi về "Trống"
           // nên ô trông như chọn được mà bấm không ăn.
           let statusText = t('boxes.status.unusable');
@@ -1060,6 +1153,8 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
           } else if (isAvail) {
             statusText = t('boxes.status.free');
             boxClass = 'available';
+          } else if (doorOpenFree) {
+            statusText = t('boxes.status.doorOpen');
           } else if (['RENTED', 'OCCUPIED', 'STORING'].includes(status)) {
             statusText = t('boxes.status.inUse'); boxClass = 'rented';
           } else if (['BOOKED', 'RESERVED'].includes(status)) {
@@ -1785,7 +1880,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
     try {
       const res = await action(lockerId, accessCode);
       if (res.success && res.data?.accepted) {
-        showSuccess(title, message || res.data.message, { boxNumber: boxLabel, ...extra });
+        showSuccess(title, message || res.data.message, { boxNumber: boxLabel, watchDoor: true, ...extra });
       } else {
         setMsg(res.data?.message || res.message || t('after.fail'));
       }
@@ -1843,7 +1938,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
           onClick={() => showSuccess(
             t('after.stillTitle'),
             t('after.stillMsg'),
-            { boxNumber: boxLabel },
+            { boxNumber: boxLabel, watchDoor: true },
           )}
           disabled={!!loading}>
           <Unlock size={18} /> {t('after.keepBtn')}
@@ -2073,7 +2168,8 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId }) {
           t('staff.unlockedMsg'),
           {
             orderCode: res.data?.orderId ? t('staff.orderRef', { id: res.data.orderId }) : '',
-            boxNumber: res.data?.boxId ? boxNumberOf(res.data.boxId) : t('staff.boxUnknown')
+            boxNumber: res.data?.boxId ? boxNumberOf(res.data.boxId) : t('staff.boxUnknown'),
+            watchDoor: Boolean(res.data?.boxId),
           }
         ), 100);
       } else if (res.data?.reasonCode === 'ORDER_LOOKUP_UNAVAILABLE') {
@@ -2164,9 +2260,10 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId }) {
 // ============================================
 // SUCCESS SCREEN (Redesigned)
 // ============================================
-function SuccessScreen({ goHome, title, msg, extra, countdown }) {
+function SuccessScreen({ goHome, title, msg, extra, countdown, doorState }) {
   const { t } = useT();
   const hasCard = Boolean(extra && (extra.orderCode || extra.reportCode || extra.boxNumber || extra.orderPin));
+  const doorBox = extra?.boxNumber;
   return (
     // Có thẻ thông tin ⇒ 2 cột (màn 1024×600 không đủ cao để xếp dọc hoạt ảnh + tiêu đề + thẻ mã + nút).
     <div className={`screen success-screen ${hasCard ? 'has-card' : ''}`}>
@@ -2176,9 +2273,37 @@ function SuccessScreen({ goHome, title, msg, extra, countdown }) {
         </div>
         <h2 className="success-title">{title}</h2>
         <p className="success-msg">{msg}</p>
+        {doorState === 'open' && (
+          <div className="door-alert door-alert-open" role="alert">
+            <AlertTriangle size={22} />
+            <div>
+              <strong>{t('doorWatch.closeTitle', { n: doorBox })}</strong>
+              <span>{t('doorWatch.closeHint')}</span>
+            </div>
+          </div>
+        )}
+        {doorState === 'closed' && (
+          <div className="door-alert door-alert-closed" role="status">
+            <CheckCircle size={22} />
+            <div><strong>{t('doorWatch.closed', { n: doorBox })}</strong></div>
+          </div>
+        )}
+        {doorState === 'timeout' && (
+          <div className="door-alert door-alert-timeout" role="alert">
+            <Wrench size={22} />
+            <div>
+              <strong>{t('doorWatch.stillOpen', { n: doorBox })}</strong>
+              <span>{t('doorWatch.techNotified')}</span>
+            </div>
+          </div>
+        )}
         <div className="success-actions">
           <Btn onClick={goHome} variant="primary"><Home size={20} /> {t('success.home')}</Btn>
-          <p className="countdown">{t('success.countdown', { n: <strong>{countdown}</strong>, count: countdown })}</p>
+          <p className="countdown">
+            {doorState === 'open'
+              ? t('doorWatch.waiting')
+              : t('success.countdown', { n: <strong>{countdown}</strong>, count: countdown })}
+          </p>
         </div>
       </div>
 
