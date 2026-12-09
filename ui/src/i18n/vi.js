@@ -116,6 +116,7 @@ export default {
   'boxes.pickHint': 'Chạm vào một ô {free} bên cạnh để chọn',
   'boxes.continue': 'Tiếp tục đặt tủ',
   'boxes.status.unusable': 'Không dùng được',
+  'boxes.status.doorOpen': 'Cửa đang mở',
   'boxes.status.yours': 'Ô của bạn',
   'boxes.status.drone': 'Drone',
   'boxes.status.free': 'Trống',
@@ -294,6 +295,14 @@ export default {
   'success.reportCode': 'Mã phiếu sự cố',
   'success.boxOpened': 'Ô tủ đã mở',
   'success.pinHint': 'Mã PIN để mở lại tủ khi nhận đồ',
+
+  // ─── Cửa ô quên đóng (F3-G26) ───
+  'doorWatch.closeTitle': 'Vui lòng đóng cửa ô #{n}',
+  'doorWatch.closeHint': 'Cửa ô vẫn đang mở. Đẩy cửa vào cho tới khi đóng khít hẳn.',
+  'doorWatch.closed': 'Đã đóng cửa ô #{n}. Cảm ơn bạn!',
+  'doorWatch.stillOpen': 'Cửa ô #{n} vẫn đang mở',
+  'doorWatch.techNotified': 'Đã báo kỹ thuật viên tới kiểm tra. Nếu bạn còn ở đây, vui lòng đóng cửa ô.',
+  'doorWatch.waiting': 'Đang chờ đóng cửa ô…',
 
   // ─── Pi chưa gán tủ ───
   'setup.title': 'Bộ điều khiển chưa gán vào tủ',

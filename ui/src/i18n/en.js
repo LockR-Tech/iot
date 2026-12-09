@@ -115,6 +115,7 @@ export default {
   'boxes.pickHint': 'Tap a {free} compartment to select it',
   'boxes.continue': 'Continue',
   'boxes.status.unusable': 'Unavailable',
+  'boxes.status.doorOpen': 'Door open',
   'boxes.status.yours': 'Yours',
   'boxes.status.drone': 'Drone',
   'boxes.status.free': 'Free',
@@ -293,6 +294,14 @@ export default {
   'success.reportCode': 'Ticket code',
   'success.boxOpened': 'Compartment opened',
   'success.pinHint': 'PIN to reopen the compartment when you collect your items',
+
+  // ─── Box door left open (F3-G26) ───
+  'doorWatch.closeTitle': 'Please close the door of box #{n}',
+  'doorWatch.closeHint': 'The box door is still open. Push it until it is fully shut.',
+  'doorWatch.closed': 'Box #{n} is closed. Thank you!',
+  'doorWatch.stillOpen': 'The door of box #{n} is still open',
+  'doorWatch.techNotified': 'A technician has been notified to check it. If you are still here, please close the box door.',
+  'doorWatch.waiting': 'Waiting for the box door to close…',
 
   // ─── Controller not assigned ───
   'setup.title': 'Controller not assigned to a locker',
