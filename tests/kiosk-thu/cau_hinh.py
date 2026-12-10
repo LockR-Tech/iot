@@ -30,7 +30,9 @@ MAC_DINH = {
             "ktv.tu3@demo.lockr.test", "ktv.tu4@demo.lockr.test"],
     "mat_khau": "",          # mật khẩu chung
     "mat_khau_rieng": {},    # tài khoản → mật khẩu riêng
+    "chuan_bi_don": "tu-dat",  # tu-dat: người thử tự đặt đơn trên app · tao-giup: công cụ tạo đơn + thanh toán giả lập
 }
+CHUAN_BI_DON = ("tu-dat", "tao-giup")
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _SDT = re.compile(r"^\+?\d{9,15}$")
@@ -108,6 +110,7 @@ class CauHinh:
                 "co_mat_khau": bool(os.environ.get("LOCKR_DEMO_PASSWORD") or self._d.get("mat_khau")),
                 "mat_khau_tu_bien_moi_truong": bool(os.environ.get("LOCKR_DEMO_PASSWORD")),
                 "co_mat_khau_rieng": rieng,
+                "chuan_bi_don": self._d.get("chuan_bi_don") or "tu-dat",
             }
         out["thieu_mat_khau"] = self.thieu_mat_khau()
         return out
@@ -129,6 +132,11 @@ class CauHinh:
                     loi.append(f"Tủ {d['locker_id']} là TỦ THẬT — công cụ chỉ dùng tủ ảo")
             except (TypeError, ValueError):
                 loi.append("Mã tủ phải là số")
+        if "chuan_bi_don" in moi:
+            if moi["chuan_bi_don"] in CHUAN_BI_DON:
+                d["chuan_bi_don"] = moi["chuan_bi_don"]
+            else:
+                loi.append("Cách chuẩn bị đơn không hợp lệ")
         for k, ten in (("nguoi_gui", "Người gửi / người thuê"), ("nguoi_nhan", "Người nhận")):
             if k in moi:
                 v = chuan_hoa(moi[k])

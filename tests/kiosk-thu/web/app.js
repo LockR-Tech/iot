@@ -90,10 +90,23 @@ function ve() {
   const cfg = S.cau_hinh;
   const tu = (S.tu || []).find((t) => String(t.id) === String(cfg.locker_id));
   const chipTu = $('#chipTu');
-  chipTu.textContent = `Tủ ${(tu && tu.code) || cfg.locker_id} · ${S.tu_tra_loi ? 'công cụ làm bộ điều khiển' : 'tủ ảo'}`;
-  chipTu.title = S.tu_tra_loi
-    ? 'Tủ này không có bộ điều khiển nào chạy: công cụ trả lời lệnh mở ô và báo cửa mở / đóng thay tủ.'
-    : 'Tủ ảo đang thử (có máy giả lập trả lời lệnh mở ô).';
+  const A = S.tu_ao || {};
+  const tenTu = `Tủ ${(tu && tu.code) || cfg.locker_id}`;
+  if (A.che_do === 'tu-ao') {
+    const tt = !A.chay ? 'đã dừng' : A.gan ? 'Hoạt động' : A.gan === false ? 'chưa gán' : A.noi ? 'đang kiểm…' : 'đang nối…';
+    chipTu.innerHTML = `<i class="dot ${!A.chay || A.gan === false ? 'off' : A.gan ? 'on' : 'wait'}"></i>${esc(tenTu)} · tủ ảo ${tt}`;
+    chipTu.title = `Phần mềm bộ điều khiển thật (main.py) đang chạy trên máy này, chỉ phần cứng là giả. MAC ảo ${A.mac || '—'}.`;
+  } else if (A.che_do === 'gan-vao') {
+    chipTu.innerHTML = `<i class="dot on"></i>${esc(tenTu)} · bộ điều khiển VM`;
+    chipTu.title = 'Tủ đã có bộ điều khiển khác (máy giả lập trên VM): công cụ không chạy thêm, chỉ giữ cửa khi cần.';
+  } else if (A.che_do === 'xem') {
+    chipTu.innerHTML = `<i class="dot off"></i>${esc(tenTu)} · máy khác đang chạy`;
+    chipTu.title = 'Một máy khác đang chạy tủ ảo của tủ này — chọn tủ khác trong ⚙ Cài đặt.';
+  } else {
+    chipTu.textContent = `${tenTu} · đang chuẩn bị…`;
+    chipTu.title = '';
+  }
+  veNguonDon(cfg.chuan_bi_don || 'tu-dat');
   $('#chipMqtt').innerHTML = `<i class="dot ${S.mqtt ? 'on' : 'off'}"></i>Cửa ô (MQTT) ${S.mqtt ? 'đã nối' : 'chưa nối'}`;
   const k = S.kiosk || {};
   $('#chipKiosk').innerHTML = `<i class="dot ${k.chay ? 'on' : k.dang_bat ? 'wait' : 'off'}"></i>Kiosk ${k.chay ? 'đang chạy' : k.dang_bat ? 'đang bật…' : 'chưa chạy'}`;
@@ -117,7 +130,21 @@ function ve() {
   tich();
 }
 
+function veNguonDon(v) {
+  document.querySelectorAll('#nguonDon [data-nguon]').forEach((b) => b.classList.toggle('on', b.dataset.nguon === v));
+  $('#nguonDonGhiChu').textContent = v === 'tu-dat'
+    ? 'Bạn đặt đơn, thanh toán, nhận mã trên app / web như khách; công cụ tìm đơn mới của tài khoản trong ⚙ Cài đặt ở tủ này.'
+    : 'Công cụ tạo đơn bằng tài khoản trong ⚙ Cài đặt, thanh toán giả lập và cấp mã giúp bạn (nhanh).';
+}
+
 function veBanner() {
+  const A = S.tu_ao || {};
+  const g = $('#bannerGan');
+  g.hidden = !(A.che_do === 'tu-ao' && A.chay && A.gan === false);
+  if (!g.hidden) {
+    setHTML(g, `<b>⚠ Tủ ảo chạy rồi nhưng tủ vẫn "Mất kết nối" — app sẽ không cho đặt đơn ở tủ này.</b>
+      <span>Bộ điều khiển ảo <code>${esc(A.mac)}</code> chưa được gán vào tủ. Admin gán MỘT lần: web admin › Thiết bị → ${esc(A.mac)} → Gán vào tủ (bỏ thử mở từng ô). Trong lúc chờ: chọn <b>Công cụ tạo giúp</b> ở cột trái.</span>`);
+  }
   const b = $('#bannerOKet');
   const L = S.luot;
   const ket = (S.o_ket || []).filter((o) => !(L && L.so_o === o.so_o && (L.cua.giu || L.giai_doan === 'san-sang')));
@@ -198,13 +225,34 @@ function veMa(L) {
 const IC_MO = '<svg viewBox="0 0 24 24" class="ic"><path d="M3 21h18M5 21V4a1 1 0 0 1 1-1h7v18M13 3l6 2v16"/><circle cx="10.5" cy="12" r="1"/></svg>';
 const IC_DONG = '<svg viewBox="0 0 24 24" class="ic"><path d="M4 21h16M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><circle cx="14.5" cy="12" r="1"/></svg>';
 
+function cuaKhac(boQua) {
+  // Cửa đang mở ngoài ô của lượt thử (VD bạn tự dùng tủ ảo bằng app): nút Đóng cửa cho từng ô = khách đóng cửa.
+  const A = S.tu_ao || {};
+  const mo = (A.cua_mo || []).filter((o) => o !== boQua);
+  let html = '';
+  if (mo.length) {
+    html += `<div class="door-others"><span class="muted">${boQua ? 'Ô khác đang mở' : 'Đang mở'}:</span>
+      ${mo.map((o) => `<button class="btn btn-sm btn-danger" data-act="dong-o" data-o="${o}">${IC_DONG} Đóng cửa ô #${o}</button>`).join('')}</div>`;
+  }
+  if (A.che_do === 'tu-ao' && !A.chay) {
+    html += `<div class="door-others"><span class="muted">Bộ điều khiển tủ ảo đã dừng.</span>
+      <button class="btn btn-sm btn-primary" data-act="cua" data-viec="bat-tu-ao">Bật lại tủ ảo</button></div>`;
+  }
+  return html;
+}
+
 function veCua(L) {
   const el = $('#cuaNoiDung');
+  const A = S.tu_ao || {};
   $('#cuaTieuDe').textContent = L && L.so_o ? `Cửa ô #${L.so_o}` : 'Cửa ô';
-  if (!L || L.giai_doan === 'loi') { setHTML(el, '<p class="empty-mini">Chưa có ô nào trong lượt thử.</p>'); return; }
-  if (!L.so_o) {
-    setHTML(el, L.giai_doan === 'chuan-bi' ? '<p class="empty-mini">Đang chọn ô…</p>'
-      : '<p class="empty-mini">Tình huống này không dùng ô cụ thể — công cụ chỉ xem có ô nào của tủ mở hay không.</p>');
+  if (!L || L.giai_doan === 'loi' || !L.so_o) {
+    const goc = !L || L.giai_doan === 'loi'
+      ? (A.che_do === 'tu-ao'
+        ? 'Tủ ảo dùng như tủ thật: ô mở bằng mã trên kiosk hay app thì cửa <b>mở</b> tới khi bạn bấm <b>Đóng cửa</b> (= khách đóng cửa). Để cửa mở = khách quên đóng.'
+        : 'Chưa có ô nào trong lượt thử.')
+      : L.giai_doan === 'chuan-bi' ? 'Đang chọn ô…'
+        : 'Tình huống này không dùng ô cụ thể — công cụ chỉ xem có ô nào của tủ mở hay không.';
+    setHTML(el, `<p class="empty-mini">${goc}</p>${cuaKhac(null)}`);
     return;
   }
   const c = L.cua;
@@ -220,7 +268,9 @@ function veCua(L) {
         : 'Công cụ đang <b>giữ cửa mở</b> (khách quên đóng) tới khi bạn bấm <b>Đóng cửa</b>.')
       : `Ô mở là công cụ <b>giữ cửa mở</b> (khách quên đóng)${c.giu.dong_sau ? `, ${c.giu.dong_sau} giây sau tự đóng` : ''}.`;
   } else {
-    cheDo = 'Máy giả lập tủ <b>tự đóng cửa</b> khoảng 6 giây sau khi ô mở (= khách đóng cửa ngay).';
+    cheDo = A.che_do === 'tu-ao'
+      ? 'Trong lượt thử, cửa tủ ảo <b>tự đóng</b> khoảng 6 giây sau khi ô mở (= khách đóng cửa ngay).'
+      : 'Máy giả lập tủ <b>tự đóng cửa</b> khoảng 6 giây sau khi ô mở (= khách đóng cửa ngay).';
   }
   let thanh = '';
   if (c.mo_luc && !L.phieu && (c.mo || c.giu)) {
@@ -236,7 +286,7 @@ function veCua(L) {
     <div class="door-mode">${cheDo}</div>
     ${thanh}
     ${nut ? `<div class="door-actions">${nut}</div>` : ''}
-  </div>`);
+  </div>${cuaKhac(L.so_o)}`);
 }
 
 function veKtv(L) {
@@ -288,9 +338,9 @@ function veCotPhai(L) {
   if (!L) {
     setHTML(cot, `<div class="card welcome">
       <h3>Bắt đầu thử</h3>
-      <div class="muted">Kiosk bên cạnh chạy đúng bản trong repo, gọi API production. Tủ là tủ ảo (mọi tủ trừ tủ thật CAB-TU01); tài khoản, thông báo và phiếu đi như vận hành thật.</div>
+      <div class="muted">Chỉ phần cứng tủ là giả: máy này chạy đúng phần mềm bộ điều khiển của Pi và kiosk trong repo, nối API production. Đơn, mã, thông báo, phiếu đi như vận hành thật. Dùng được mọi tủ trừ tủ thật CAB-TU01.</div>
       <ol>
-        <li>Chọn một <b>tình huống</b> ở cột trái — công cụ tự tạo đơn, thanh toán giả lập và cấp mã.</li>
+        <li>Dùng ngay như tủ thật: đặt đơn trên app ở tủ này, gõ mã trên kiosk, rồi <b>Đóng cửa</b> ở mục Cửa ô — hoặc chọn một <b>tình huống</b> ở cột trái để công cụ hướng dẫn và tự chấm.</li>
         <li>Làm theo <b>các bước</b> hiện ở đây: gõ mã trên kiosk, bấm nút như khách thật.</li>
         <li>Cửa ô do công cụ điều khiển: tự đóng (khách đóng ngay) hoặc <b>giữ mở</b> (khách quên đóng).</li>
         <li>Xem <b>kết quả mong đợi</b>: mục có nhãn TỰ KIỂM được chấm theo dữ liệu máy chủ; mục TỰ NHÌN bạn bấm Đúng / Sai.</li>
@@ -318,6 +368,10 @@ function veCotPhai(L) {
     </ul>${L.giai_doan === 'loi' ? `<div class="err-box" style="margin-top:8px">${esc(L.loi)}</div>` : ''}</div></div>`;
   }
 
+  if (L.giai_doan === 'chuan-bi' && (L.huong_dan_dat || []).length) {
+    html += `<div class="note run-note"><b>Làm trên app để có đơn cho tình huống này:</b><ol class="steps">${L.huong_dan_dat.map((b) => `<li>${md(b)}</li>`).join('')}</ol>
+      <div class="muted">Công cụ tự thấy đơn mới (kiểm 3 giây một lần) rồi chuyển sang các bước bên dưới.</div></div>`;
+  }
   if ((L.luu_y || []).length) {
     html += L.luu_y.map((c) => `<div class="note run-note">ℹ ${esc(c)}</div>`).join('');
   }
@@ -401,6 +455,8 @@ document.addEventListener('click', async (ev) => {
     try { await navigator.clipboard.writeText(el.dataset.ma); toast(`Đã chép mã ${el.dataset.ma} — bấm vào ô nhập trên kiosk rồi Ctrl+V.`, 'ok'); }
     catch { toast('Trình duyệt không cho chép — gõ tay mã này.', 'bad'); }
   } else if (act === 'bao-dong') lam('/api/cua', { viec: 'bao-dong', so_o: Number(el.dataset.o) });
+  else if (act === 'dong-o') lam('/api/cua', { viec: 'dong-o', so_o: Number(el.dataset.o) });
+  else if (act === 'nguon-don') { veNguonDon(el.dataset.nguon); lam('/api/cai-dat', { chuan_bi_don: el.dataset.nguon }); }
   else if (act === 'tim-o-ket') lam('/api/tim-o-ket', {}, 'Đã kiểm tra lại cửa các ô.');
   else if (act === 'an-banner') { anBanner = true; $('#bannerOKet').hidden = true; }
   else if (act === 'bat-kiosk') lam('/api/bat-kiosk', {}, 'Đang bật lại kiosk…');
@@ -484,8 +540,11 @@ const NHOM_TU = [
 ];
 function moTaTu(t) {
   if (!t) return 'Chưa đọc được danh sách tủ — kiểm tra mạng rồi mở lại Cài đặt.';
-  const ds = [t.online ? 'Có máy giả lập trả lời lệnh mở ô.'
-    : 'Chưa có bộ điều khiển đăng ký — công cụ tự đóng vai bộ điều khiển (trả lời lệnh mở ô, báo cửa mở / đóng); thấy máy giả lập khác đang chạy cho tủ này thì công cụ nhường.'];
+  const ds = [t.online
+    ? 'Đang có bộ điều khiển trả lời (máy giả lập trên VM, hoặc máy khác đang chạy tủ ảo này — khi đó chờ người kia tắt).'
+    : 'Tủ ảo: chọn tủ này thì máy bạn chạy bộ điều khiển thật của Pi (main.py) với phần cứng giả, MAC ảo cố định — '
+      + 'khoá, cảm biến cửa là giả, còn lại (lệnh mở ô, đơn, thông báo, phiếu) đi qua production như tủ thật. '
+      + 'Tủ phải được admin gán MAC ảo một lần (web admin › Thiết bị) thì app mới cho đặt đơn.'];
   if (!t.nhan_don) ds.push(`Tủ ${t.ly_do || 'không nhận đơn mới'}: chỉ chạy được "Nhập mã sai".`);
   const ktv = `KTV phụ trách: ${t.ktv_ten || 'chưa có'}`;
   if (t.ktv_co === true) ds.push(`${ktv} — có tài khoản trong danh sách bên dưới: công cụ tự theo dõi và hoàn tất phiếu.`);
@@ -497,7 +556,7 @@ let tuDaVe = '';
 function veChonTu(chon) {
   const ds = S.tu || [];
   tuDaVe = JSON.stringify(ds);
-  const nhan = (t) => `${t.code || t.id}${t.name ? ' · ' + t.name : ''} (${t.id})${t.online ? '' : ' · công cụ làm bộ điều khiển'}`;
+  const nhan = (t) => `${t.code || t.id}${t.name ? ' · ' + t.name : ''} (${t.id})${t.online ? ' · đang có bộ điều khiển' : ' · tủ ảo chạy trên máy này'}`;
   let html = NHOM_TU.map(([k, ten]) => {
     const nhom = ds.filter((t) => (t.nhan_don ? 'nhan' : 'khong-don') === k);
     return nhom.length ? `<optgroup label="${esc(ten)}">${nhom.map((t) =>

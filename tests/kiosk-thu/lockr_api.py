@@ -159,6 +159,11 @@ class TaiKhoan:
     def don(self, order_id: int) -> dict:
         return self.goi("GET", f"/api/orders/{order_id}") or {}
 
+    def don_cua_toi(self) -> list:
+        """Đơn của chính tài khoản này (người gửi / người thuê), như màn "Đơn của tôi" trên app."""
+        ds = self.goi("GET", "/api/orders/my-orders") or []
+        return ds if isinstance(ds, list) else []
+
     def don_nhan(self, order_id: int) -> dict:
         return self.goi("GET", f"/api/orders/incoming/{order_id}") or {}
 

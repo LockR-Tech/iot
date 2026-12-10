@@ -35,6 +35,7 @@
     </div>
   </header>
 
+  <div class="banner" id="bannerGan" hidden></div>
   <div class="banner" id="bannerOKet" hidden></div>
 
   <main class="layout">
@@ -42,7 +43,12 @@
     <aside class="col col-left">
       <div class="col-title">
         <h2>Tình huống</h2>
-        <p>Bấm một tình huống để công cụ dựng dữ liệu (đơn, mã, ô) rồi làm theo các bước.</p>
+        <p>Bấm một tình huống để công cụ hướng dẫn, theo dõi và tự chấm.</p>
+        <div class="seg" id="nguonDon" role="group" aria-label="Đơn để thử">
+          <button type="button" data-act="nguon-don" data-nguon="tu-dat">Tự đặt trên app</button>
+          <button type="button" data-act="nguon-don" data-nguon="tao-giup">Công cụ tạo giúp</button>
+        </div>
+        <p class="seg-note" id="nguonDonGhiChu"></p>
       </div>
       <nav id="dsKichBan" class="scenario-list" aria-label="Danh sách tình huống"></nav>
     </aside>

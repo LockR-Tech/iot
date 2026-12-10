@@ -350,3 +350,13 @@ details.log-wrap summary { cursor: pointer; font-size: 13px; font-weight: 700; c
 .toast.ok { border-left-color: #22c55e; }
 .toast.bad { border-left-color: #ef4444; }
 @keyframes vao { from { transform: translateY(8px); opacity: 0; } }
+
+/* ---------- Nguồn đơn (tự đặt trên app / công cụ tạo giúp) ---------- */
+.seg { display: grid; grid-template-columns: 1fr 1fr; margin-top: 8px; border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; }
+.seg button { border: 0; background: #fff; padding: 7px 6px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line-2); }
+.seg button.on { background: var(--brand-2); color: #fff; }
+.seg-note { margin-top: 6px; font-size: 12px; color: var(--ink-3, #64748b); }
+
+/* ---------- Cửa ô khác đang mở ---------- */
+.door-others { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }

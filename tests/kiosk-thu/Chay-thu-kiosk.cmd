@@ -1,6 +1,7 @@
 @echo off
 rem Lock.R - Bang thu kiosk ao. Bam dup de chay. Huong dan: README.md cung thu muc.
-rem Can: Node.js (chay kiosk) + Python 3.10+ (uv, hoac Python cai san). Khong can Pi, khong can tu that.
+rem Can: Node.js (chay kiosk) + Python 3.10+ (uv, hoac Python cai san). Khong can Pi, khong can tu that:
+rem tu ao = bo dieu khien that (main.py) chay tren may nay, chi phan cung (khoa, cam bien cua) la gia.
 chcp 65001 >nul
 setlocal
 title Lock.R - Thu kiosk ao
@@ -16,7 +17,7 @@ where node >nul 2>&1 || (
 
 rem 1) Moi truong Python cua repo iot (.venv do "uv sync" tao)
 if exist ".venv\Scripts\python.exe" (
-  ".venv\Scripts\python.exe" -c "import paho.mqtt" >nul 2>&1 && goto :venv
+  ".venv\Scripts\python.exe" -c "import paho.mqtt, fastapi, uvicorn, dotenv, cryptography" >nul 2>&1 && goto :venv
 )
 where uv >nul 2>&1
 if not errorlevel 1 (
@@ -27,18 +28,18 @@ if not errorlevel 1 (
 rem 2) Python cai san tren may (py launcher hoac python)
 where py >nul 2>&1
 if not errorlevel 1 (
-  py -3 -c "import paho.mqtt" >nul 2>&1 || (
-    echo Dang cai thu vien paho-mqtt cho Python...
-    py -3 -m pip install --user --quiet "paho-mqtt>=2,<3" || goto :loi
+  py -3 -c "import paho.mqtt, fastapi, uvicorn, dotenv, cryptography" >nul 2>&1 || (
+    echo Lan dau: dang cai thu vien cho bo dieu khien tu ao ^(paho-mqtt, fastapi, uvicorn...^)
+    py -3 -m pip install --user --quiet "paho-mqtt>=2,<3" fastapi uvicorn python-dotenv cryptography pyserial || goto :loi
   )
   py -3 "%BANG%" %*
   goto :het
 )
 where python >nul 2>&1
 if not errorlevel 1 (
-  python -c "import paho.mqtt" >nul 2>&1 || (
-    echo Dang cai thu vien paho-mqtt cho Python...
-    python -m pip install --user --quiet "paho-mqtt>=2,<3" || goto :loi
+  python -c "import paho.mqtt, fastapi, uvicorn, dotenv, cryptography" >nul 2>&1 || (
+    echo Lan dau: dang cai thu vien cho bo dieu khien tu ao ^(paho-mqtt, fastapi, uvicorn...^)
+    python -m pip install --user --quiet "paho-mqtt>=2,<3" fastapi uvicorn python-dotenv cryptography pyserial || goto :loi
   )
   python "%BANG%" %*
   goto :het

@@ -10,9 +10,10 @@ import time
 import traceback
 
 from cau_hinh import CauHinh, chuan_hoa
-from cua_o import CuaO, kiem_tu, la_tu_that
+from cua_o import TU_DONG_SAU_GIAY, CuaO, kiem_tu, la_tu_that
 from kich_ban import KICH_BAN, KichBan, kiem_hop_le, tim
 from lockr_api import Api, ApiError, TaiKhoan
+from tu_ao import vua_tat_gan_day
 
 TB_CUA = "Cửa ô chưa đóng"
 KHOA_MOC = "app.iot.door-left-open-alert-seconds"
@@ -151,6 +152,7 @@ class Luot:
         self.phieu: dict | None = None
         self.phieu_ktv = ""             # email KTV thấy phiếu
         self.luu_y: list[str] = []      # điều người thử cần biết trước khi làm
+        self.huong_dan_dat: list[str] = []  # chế độ "tự đặt trên app": người thử làm gì để có đơn
         self.ktv_ngoai = False          # KTV phụ trách tủ không có tài khoản trong cài đặt ⇒ phiếu "tự nhìn"
         self.ktv_ten = ""               # tên KTV phụ trách tủ (đọc từ API)
         self.phieu_xong = False
@@ -176,7 +178,7 @@ class PhienThu:
         self.api = api or Api(self.cfg.api)
         self._lock = threading.RLock()
         self.nhat_ky: list[dict] = []
-        self.cua = cua or CuaO(self.cfg.mqtt, self.ghi)
+        self.cua = cua or CuaO(self.cfg.mqtt, self.ghi, self.cfg.api)
         self._tk: dict[str, TaiKhoan] = {}
         self._so_luot = 0
         self.luot: Luot | None = None
@@ -188,6 +190,8 @@ class PhienThu:
         self.ds_tu: list[dict] = []        # tủ ảo cho ⚙ Cài đặt (mọi tủ trừ tủ thật), đọc từ API
         self._id_ktv: set[int] = set()     # mã người dùng của các tài khoản KTV trong cài đặt
         self._dn_hong: dict[str, str] = {}  # tài khoản đăng nhập hỏng → lý do (không thử lại tới khi đổi cài đặt)
+        self.tu_ao_gan: bool | None = None  # tủ ảo đang chạy đã được admin gán (tủ "Hoạt động") chưa; None = chưa biết
+        self._kiem_gan_lan = 0
         loi = kiem_hop_le()
         if loi:
             self.ghi("Khai báo tình huống lỗi: " + "; ".join(loi), "loi")
@@ -247,7 +251,7 @@ class PhienThu:
             except ValueError as e:
                 return [str(e)]
             if self.don_da_tao or self.phieu_da_tao:
-                # Dọn ở tủ cũ trước khi đổi: công cụ có thể đang đóng vai bộ điều khiển của tủ cũ.
+                # Dọn ở tủ cũ trước khi đổi: tủ ảo của tủ cũ sắp tắt, đơn dở ở đó không ai mở cửa được nữa.
                 self.ghi("Đổi tủ — dọn đơn / phiếu thử còn dở ở tủ cũ trước.")
                 for k in self.don_dep():
                     self.ghi(k)
@@ -316,6 +320,7 @@ class PhienThu:
         luot.dang_dung.set()
         if self.cua.dang_giu():
             self.cua.tha(dong=True)
+        self.cua.dat_tu_dong(None)   # hết lượt: cửa tủ ảo chờ người thử tự bấm Đóng cửa
         with self._lock:
             if luot.giai_doan in ("chuan-bi", "san-sang"):
                 luot.giai_doan = "dung"
@@ -325,6 +330,7 @@ class PhienThu:
         try:
             if cu is not None:
                 self._don_luot_cu(cu)
+            self.cua.dat_tu_dong(TU_DONG_SAU_GIAY)   # trong lượt: cửa tự đóng như khách (trừ ô công cụ giữ mở)
             self._chuan_bi(luot)
             if luot.dang_dung.is_set():
                 return
@@ -336,6 +342,7 @@ class PhienThu:
             with self._lock:
                 luot.giai_doan = "loi"
                 luot.loi = msg
+            self.cua.dat_tu_dong(None)
             self.ghi(f"Không dựng được dữ liệu: {msg}", "loi")
         except Exception as e:  # lỗi lập trình — ghi đủ để sửa
             with self._lock:
@@ -380,11 +387,16 @@ class PhienThu:
             raise LoiChuanBi(str(e)) from None
         luot.locker_code = so_do.get("code") or self.ma_tu(luot.locker_id)
         ten_tu = luot.locker_code or str(luot.locker_id)
-        if self.cua.tu_tra_loi:
-            self._tien_do(luot, f"Tủ {ten_tu} chưa có bộ điều khiển nào trả lời — công cụ đóng vai bộ điều khiển "
-                                "(trả lời lệnh mở ô, báo cửa mở rồi đóng).")
+        if self.cua.che_do == "xem":
+            raise LoiChuanBi(f"Tủ {ten_tu} đang được MÁY KHÁC chạy tủ ảo — mỗi tủ chỉ một người thử một lúc. Chọn tủ "
+                             "khác trong ⚙ Cài đặt.")
+        if self.cua.che_do == "tu-ao":
+            if not self.cua.tu_ao_chay:
+                raise LoiChuanBi("Bộ điều khiển tủ ảo chưa chạy — bấm \"Bật lại tủ ảo\" rồi chạy lại.")
+            self._tien_do(luot, f"Tủ {ten_tu}: tủ ảo đang chạy phần mềm bộ điều khiển thật (chỉ phần cứng giả).")
         else:
-            self._tien_do(luot, f"Tủ {ten_tu} đang có máy giả lập trả lời lệnh mở ô — công cụ chỉ giữ cửa khi cần.")
+            self._tien_do(luot, f"Tủ {ten_tu} đang có bộ điều khiển khác (máy giả lập trên VM) — công cụ chỉ giữ cửa "
+                                "khi cần.")
         luot.moc = self._doc_moc()
         self._tien_do(luot, f"Mốc \"Báo cửa ô quên đóng sau\" hiện là {dinh_dang_giay(luot.moc)}.")
         luot.ktv_ngoai = self.ktv_tu_trong_cai_dat(luot.locker_id) is not True
@@ -409,6 +421,9 @@ class PhienThu:
         if thieu:
             raise LoiChuanBi("Chưa có mật khẩu cho " + ", ".join(thieu) + " — bấm ⚙ Cài đặt để nhập (chỉ lưu trên "
                              "máy này).")
+        if self.cfg.get("chuan_bi_don") != "tao-giup":
+            self._chuan_bi_tu_dat(luot, so_do)
+            return
         if not _dung(_gia_tri(self.api.cai_dat_cong_khai("payment"), KHOA_GIA_LAP_TT, False)):
             raise LoiChuanBi("Admin đang TẮT \"giả lập thanh toán\" nên công cụ không tự thanh toán đơn được.")
 
@@ -478,6 +493,86 @@ class PhienThu:
                     raise LoiChuanBi("Người nhận chưa thấy mã lấy hàng.")
                 ban_ghi["ma"] = ma_nhan
 
+    def _chuan_bi_tu_dat(self, luot: Luot, so_do: dict):
+        """Người thử tự đặt đơn trên app / web như khách thật; công cụ chỉ tìm đơn mới đó rồi theo dõi."""
+        kb = luot.kb
+        gui = kb.chuan_bi.startswith("gui")
+        luot.loai = "gui" if gui else "thue"
+        bo_vao = kb.chuan_bi in ("gui-trong-tu", "thue-dang-thue")
+        chu = self.tai_khoan(self.cfg.get("nguoi_gui"))
+        nguoi_nhan = self.tai_khoan(self.cfg.get("nguoi_nhan")) if gui else None
+        ten_tu = luot.locker_code or str(luot.locker_id)
+        hd = [f"Mở app Lock.R (hoặc web), đăng nhập **{chu.email}**."]
+        if gui:
+            hd.append(f"**Gửi hàng** → chọn tủ **{ten_tu}** → người nhận **{nguoi_nhan.email}** → thanh toán.")
+        else:
+            hd.append(f"**Thuê ô** → chọn tủ **{ten_tu}** → thanh toán.")
+        if bo_vao:
+            hd.append("Trên kiosk bên cạnh gõ mã " + ("gửi hàng" if gui else "thuê") + " trong app, "
+                      + ("bỏ hàng" if gui else "cất đồ") + " rồi đóng cửa (cửa tự đóng sau vài giây, hoặc bấm "
+                      "**Đóng cửa** ở mục Cửa ô).")
+        with self._lock:
+            luot.huong_dan_dat = hd
+        try:
+            truoc = {d.get("id") for d in chu.don_cua_toi()}
+        except ApiError as e:
+            raise LoiChuanBi(f"Không đọc được đơn của {chu.email}: {e.message}") from None
+        self._tien_do(luot, "Chờ bạn tự đặt đơn trên app (công cụ không tạo đơn, không thanh toán thay).")
+        loai = "SEND" if gui else "RENTAL"
+        han = time.time() + 30 * 60
+        don = None
+        while don is None:
+            if luot.dang_dung.wait(3):
+                return
+            if time.time() > han:
+                raise LoiChuanBi("Quá 30 phút chưa thấy đơn mới ở tủ này — bấm chạy lại khi sẵn sàng.")
+            try:
+                ds = chu.don_cua_toi()
+            except ApiError:
+                continue
+            moi = [d for d in ds if d.get("id") not in truoc and str(d.get("type") or "").upper() == loai
+                   and str(d.get("lockerId")) == str(luot.locker_id)]
+            if moi:
+                don = max(moi, key=lambda d: d.get("id") or 0)
+        luot.order_id = don.get("id")
+        luot.order_code = don.get("orderCode") or ""
+        luot.box_id = don.get("sendBoxId") or don.get("receiveBoxId")
+        o = next((c for c in so_do.get("cells") or [] if c.get("id") == luot.box_id), None)
+        luot.so_o = (o or {}).get("boxNumber")
+        ban_ghi = {"order_id": luot.order_id, "loai": luot.loai, "chu": chu.email,
+                   "nguoi_nhan": nguoi_nhan.email if nguoi_nhan else "", "locker_id": luot.locker_id,
+                   "box_id": luot.box_id, "kb": kb.ten, "ma": "", "tu_dat": True}
+        with self._lock:
+            self.don_da_tao.append(ban_ghi)
+        self._tien_do(luot, f"Thấy đơn {luot.order_code or luot.order_id} ở ô #{luot.so_o or '?'} — chờ "
+                            + ("bỏ hàng vào tủ." if bo_vao else "thanh toán xong."))
+        pin, st = "", ""
+        while True:
+            if luot.dang_dung.wait(3):
+                return
+            if time.time() > han:
+                raise LoiChuanBi("Quá 30 phút đơn chưa tới bước cần — bấm chạy lại khi sẵn sàng.")
+            try:
+                d = chu.don(luot.order_id)
+            except ApiError:
+                continue
+            st = str(d.get("status") or "").upper()
+            pin = d.get("pinCode") or pin
+            if st in ("CANCELLED", "CANCELED", "EXPIRED", "REFUNDED"):
+                raise LoiChuanBi(f"Đơn {luot.order_code or luot.order_id} đã {st} — đặt đơn khác rồi chạy lại.")
+            if (st == "STORING") if bo_vao else (pin and st != "STORING"):
+                break
+        luot.don = st
+        if pin:
+            luot.ma["ma_gui" if gui else "ma_thue"] = pin
+            ban_ghi["ma"] = pin
+        if bo_vao and gui:
+            ma_nhan = self._doc_ma_nhan(luot, nguoi_nhan)
+            if not ma_nhan:
+                raise LoiChuanBi("Người nhận chưa thấy mã lấy hàng.")
+            ban_ghi["ma"] = ma_nhan
+        self._tien_do(luot, "Đơn đã sẵn sàng cho tình huống này.")
+
     def _tu_bo_hang(self, luot: Luot, pin: str):
         self._tien_do(luot, f"Công cụ tự mở ô #{luot.so_o} và {'bỏ hàng' if luot.loai == 'gui' else 'cất đồ'} giúp…")
         t0 = time.time()
@@ -487,6 +582,9 @@ class PhienThu:
         res = self.api.xac_nhan_bo_hang_bang_ma(luot.locker_id, pin)
         if not res.get("accepted"):
             raise LoiChuanBi(f"Xác nhận bỏ hàng không được: {res.get('message') or res}")
+        if self.cua.tu_ao_chay and luot.slot is not None:
+            time.sleep(1.5)
+            self.cua.dong_o(luot.slot, luot.box_id)   # bỏ hàng xong thì đóng cửa như khách
         # Chờ máy giả lập đóng cửa (≈ 6 giây) để lượt thử bắt đầu với cửa đóng.
         han = time.time() + 25
         while time.time() < han and not luot.dang_dung.is_set():
@@ -756,6 +854,14 @@ class PhienThu:
                 raise ValueError("Lượt này không có ô nào")
             self.cua.giu(luot.slot, luot.box_id)
             return f"Lần mở tới của ô #{luot.so_o} sẽ được giữ MỞ."
+        if viec == "dong-o":
+            if so_o is None:
+                raise ValueError("Thiếu số ô")
+            self.cua.dong_o(int(so_o) - 1, (self.cua.trang_thai_o(int(so_o) - 1) or {}).get("box_id"))
+            return f"Đóng cửa ô #{so_o}."
+        if viec == "bat-tu-ao":
+            self.chon_tu_theo_api(self.cfg.get("locker_id"), bat_lai=True)
+            return "Đã bật lại tủ ảo." if self.cua.tu_ao_chay else "Tủ này không chạy tủ ảo (xem nhật ký)."
         if viec == "bao-dong":
             if so_o is None:
                 raise ValueError("Thiếu số ô")
@@ -778,11 +884,12 @@ class PhienThu:
                 self._ma_tu[locker_id] = ma
         return self._ma_tu.get(locker_id, "")
 
-    def chon_tu_theo_api(self, locker_id) -> dict:
-        """Theo dõi tủ `locker_id`; công cụ đóng vai bộ điều khiển khi tủ không có bộ điều khiển nào đang chạy.
+    def chon_tu_theo_api(self, locker_id, bat_lai: bool = False) -> dict:
+        """Theo dõi tủ `locker_id` và chọn chế độ, trả sơ đồ tủ vừa đọc. Tủ thật ⇒ ValueError.
 
-        Tủ "Hoạt động" (online) = có máy trả lời lệnh mở (máy giả lập VM / Pi) ⇒ công cụ không trả lời, chỉ giữ cửa.
-        Trả sơ đồ tủ vừa đọc. Tủ thật ⇒ ValueError.
+        - Máy khác đang chạy tủ ảo của tủ này (tin "có mặt") ⇒ "xem": không chạy lượt thử.
+        - Tủ "Hoạt động" vì bộ điều khiển KHÁC (máy giả lập trên VM) ⇒ "gan-vao": không chạy bộ điều khiển thứ hai.
+        - Còn lại ⇒ "tu-ao": chạy phần mềm bộ điều khiển thật (main.py) với phần cứng giả, như một tủ thật.
         """
         locker_id = kiem_tu(locker_id)
         try:
@@ -792,8 +899,59 @@ class PhienThu:
         ma = so_do.get("code") or ""
         if ma:
             self._ma_tu[locker_id] = ma
-        self.cua.chon_tu(locker_id, ma, tu_tra_loi=so_do.get("online") is not True)
+        self.cua.chon_tu(locker_id, ma)
+        if bat_lai:
+            self.cua.tu_ao.tat()
+        self.cua.cho_ket_noi(8)
+        khac = self.cua.co_mat_khac(locker_id)
+        # "Hoạt động" có thể chỉ là heartbeat cuối của chính MAC ảo (máy này hay máy khác vừa tắt tủ ảo, máy chủ giữ 150 s)
+        cua_minh = ((self.cua.tu_ao.dang_chay and self.cua.tu_ao.locker_id == locker_id)
+                    or vua_tat_gan_day(locker_id) or self.cua.tu_ao_vua_tat(locker_id))
+        if khac:
+            che_do = "xem"
+            self.ghi(f"Tủ {ma or locker_id} đang được máy khác chạy tủ ảo — chỉ xem, không chạy lượt thử ở tủ này.",
+                     "canh-bao")
+        elif so_do.get("online") is True and not cua_minh:
+            che_do = "gan-vao"
+        else:
+            che_do = "tu-ao"
+        so_o = max([c.get("boxNumber") or 0 for c in so_do.get("cells") or []] + [1])
+        try:
+            self.cua.dat_che_do(che_do, so_o)
+        except ValueError as e:
+            raise ValueError(str(e)) from None
+        if che_do == "tu-ao":
+            self._kiem_gan_lan += 1
+            threading.Thread(target=self._kiem_gan, args=(locker_id, ma, self._kiem_gan_lan), daemon=True,
+                             name="kiem-gan").start()
+        else:
+            self.tu_ao_gan = None
         return so_do
+
+    def _kiem_gan(self, locker_id: int, ma: str, lan: int):
+        """Tủ ảo chạy rồi mà tủ vẫn "Mất kết nối" ⇒ MAC ảo chưa được admin gán vào tủ: báo cách gán."""
+        self.tu_ao_gan = None
+        han = time.time() + 30
+        while time.time() < han and self.cua.hb_minh_luc == 0 and lan == self._kiem_gan_lan:
+            time.sleep(1)
+        da_bao = False
+        while lan == self._kiem_gan_lan and self.cua.tu_ao_chay:
+            try:
+                online = (self.api.so_do_tu(locker_id) or {}).get("online") is True
+            except ApiError:
+                online = None
+            if online is True and self.tu_ao_gan is not True:
+                self.tu_ao_gan = True
+                self.ghi(f"Tủ {ma or locker_id} đang \"Hoạt động\" trên hệ thống — app / web đặt đơn, mở ô như tủ thật.")
+            elif online is False and self.tu_ao_gan is not False:
+                self.tu_ao_gan = False
+                if not da_bao:
+                    da_bao = True
+                    self.ghi(f"Tủ {ma or locker_id} chưa gán bộ điều khiển ảo (MAC {self.cua.tu_ao.mac}) nên vẫn "
+                             "\"Mất kết nối\": app không cho đặt đơn ở tủ này. Admin gán MỘT lần: web admin › Thiết bị "
+                             f"→ bộ điều khiển {self.cua.tu_ao.mac} → Gán vào tủ {ma or locker_id}, bỏ chọn thử mở từng "
+                             "ô. Trong lúc chờ: chọn \"Công cụ tạo đơn giúp\" — mở ô bằng mã vẫn chạy.", "canh-bao")
+            time.sleep(15 if self.tu_ao_gan is None else 60)
 
     def _ids_ktv(self) -> set[int]:
         """Mã người dùng các tài khoản KTV trong cài đặt đăng nhập được (rỗng khi chưa có mật khẩu)."""
@@ -1048,7 +1206,14 @@ class PhienThu:
             else:
                 threading.Thread(target=self.ma_tu, args=(locker_id,), daemon=True).start()
         out["tu"] = list(self.ds_tu)
-        out["tu_tra_loi"] = bool(getattr(self.cua, "tu_tra_loi", False))
+        tu_ao = self.cua.tu_ao
+        out["tu_ao"] = {
+            "che_do": self.cua.che_do, "chay": self.cua.tu_ao_chay, "mac": tu_ao.mac if self.cua.tu_ao_chay else "",
+            "gan": self.tu_ao_gan, "noi": bool(self.cua.hb_minh_luc) and self.cua.tu_ao_chay,
+            "cua_mo": self.cua.cua_dang_mo(), "tu_dong_sau": self.cua.phan_cung.get("tu_dong_sau"),
+            "so_o": self.cua.phan_cung.get("so_o") or 0,
+            "log": str(tu_ao.file_log()) if tu_ao.locker_id is not None else "",
+        }
         if luot is None:
             return out
         r = self.nhin(luot)
@@ -1075,6 +1240,7 @@ class PhienThu:
                        "ktv": luot.phieu_ktv} if phieu else None),
             "phieu_xong": luot.phieu_xong, "kh_tb": len(luot.kh_tb), "ktv_tb": len(luot.ktv_tb),
             "luu_y": list(luot.luu_y), "ktv_ngoai": luot.ktv_ngoai, "ktv_ten": luot.ktv_ten,
+            "huong_dan_dat": list(luot.huong_dan_dat),
             "chan_khi_cua_mo": luot.chan_khi_cua_mo,
             "buoc": [self.dien(luot, b) for b in kb.buoc],
             "nut_ktv": kb.nut_ktv,

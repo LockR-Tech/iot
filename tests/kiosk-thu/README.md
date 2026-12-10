@@ -1,14 +1,8 @@
 # Bảng thử kiosk ảo
 
-Thử kiosk Lock.R trên laptop, không cần Pi hay tủ thật. Bạn chọn một tình huống, công cụ tự làm phần chuẩn bị:
+Thử kiosk Lock.R trên laptop, không cần Pi hay tủ thật. Bạn chọn một tình huống rồi làm như khách thật: đặt đơn trên app, gõ mã trên kiosk, đóng cửa ô (hoặc quên đóng). Công cụ theo dõi đơn, ô, phiếu sự cố và thông báo, rồi tự chấm kết quả.
 
-- tạo đơn và thanh toán giả lập;
-- cấp mã mở ô;
-- điều khiển cửa ô: đóng ngay, hoặc giữ mở như khách quên đóng.
-
-Bạn chỉ việc gõ mã và bấm nút trên kiosk như khách thật. Công cụ theo dõi đơn, ô, phiếu sự cố và thông báo, rồi tự chấm kết quả.
-
-**Chỉ tủ là ảo, còn lại như vận hành thật.** Đơn, mã, phiếu, thông báo trong app, email đều chạy trên production và tới đúng người: người gửi, người nhận, người thuê, KTV phụ trách tủ, admin. Dùng tài khoản của chính bạn thì điện thoại bạn nhận thông báo như khách thật.
+**Chỉ giả lập phần cứng, mọi thứ khác là thật trên production.** Máy bạn chạy **đúng bộ điều khiển của Pi** (`main.py`) cho tủ đang thử; chỉ khoá và cảm biến cửa là giả (xem [Tủ ảo](#tủ-ảo)). Lệnh mở ô, heartbeat, đơn, mã, phiếu, thông báo trong app, email đều đi qua production và tới đúng người: người gửi, người nhận, người thuê, KTV phụ trách tủ, admin. Dùng tài khoản của chính bạn thì điện thoại bạn nhận thông báo như khách thật.
 
 ## Chạy
 
@@ -23,7 +17,7 @@ Cần cài sẵn:
 - **Node.js** bản LTS, để chạy kiosk;
 - **uv** (khuyên dùng), hoặc **Python 3.10+**.
 
-Lần đầu chạy, công cụ tự cài thư viện (`uv sync` / `npm install`, mất 1–3 phút). Sau đó trình duyệt tự mở `http://127.0.0.1:3010`.
+Lần đầu chạy, công cụ tự cài thư viện (`uv sync` / `npm install`, mất 1–3 phút; không có uv thì `pip install --user` các gói bộ điều khiển cần: `paho-mqtt fastapi uvicorn python-dotenv cryptography pyserial` — không cần PostgreSQL). Sau đó trình duyệt tự mở `http://127.0.0.1:3010`.
 
 Lần đầu mở, bảng **Cài đặt** hiện ra để bạn chọn tài khoản dùng để thử và nhập mật khẩu (xem [Tài khoản](#tài-khoản)). Mật khẩu chỉ lưu trong `~/.lockr-kiosk-thu.json` trên máy bạn, ngoài repo, và chỉ gửi tới API đăng nhập Lock.R. Có thể dùng biến môi trường `LOCKR_DEMO_PASSWORD` thay cho mật khẩu chung.
 
@@ -32,7 +26,8 @@ Muốn tắt: đóng cửa sổ dòng lệnh hoặc bấm `Ctrl+C`. Cửa ô đa
 ## An toàn
 
 - Kiosk và công cụ gọi **API production**. Thông báo và phiếu là thật: tới người thật nếu tài khoản trong lượt thử là người thật.
-- Mọi tủ trên hệ thống là **tủ ảo**, trừ **tủ thật CAB-TU01**. Công cụ **từ chối** tủ thật (theo cả id lẫn mã tủ). Mở ô ở tủ ảo là giả lập, không có cửa thật nào bật ra. Lắp thêm tủ thật ⇒ thêm vào `TU_THAT` trong `cua_o.py`.
+- Mọi tủ trên hệ thống là **tủ ảo**, trừ **tủ thật CAB-TU01**. Công cụ **từ chối** tủ thật (theo cả id lẫn mã tủ), bộ điều khiển ảo cũng tự từ chối. Mở ô ở tủ ảo là giả lập, không có cửa thật nào bật ra. Lắp thêm tủ thật ⇒ thêm vào `TU_THAT` trong `cua_o.py`.
+- Bộ điều khiển ảo dùng MAC ảo `02:4C:4B:…` (bit "quản trị cục bộ" — không trùng Pi thật nào), dữ liệu riêng ở `~/.lockr-kiosk-thu/tu-ao/tu-<id>/` (ngoài repo), không đọc `.env` của repo, API cấu hình của nó chỉ nghe `127.0.0.1` ở cổng trống bất kỳ.
 - Không bao giờ đặt `LOCKER_ID=1` trên Pi.
 - Đơn thử có ghi chú `[Thử kiosk] …`.
 - Bảng điều khiển chỉ nghe trên `127.0.0.1`, máy khác trong mạng không vào được.
@@ -67,11 +62,28 @@ Dưới ô chọn ghi **KTV phụ trách** tủ và người đó có tài kho�
 - **Có**: công cụ thấy phiếu "Cửa ô quên đóng", tự chấm các mục về phiếu, và nút **Kỹ thuật viên tủ** hoàn tất phiếu được.
 - **Chưa có**: phiếu và thông báo vẫn tới KTV đó như vận hành thật. Các mục về phiếu chuyển sang **TỰ NHÌN**: xem trên app KTV hoặc web admin rồi bấm Đúng / Sai. Phiếu do KTV đó tự hoàn tất.
 
-Ai trả lời lệnh "mở ô" của tủ:
+## Tủ ảo
 
-- **Tủ "Hoạt động"** (có bộ điều khiển đăng ký, VD tủ 800001–800012 có máy giả lập trên VM): máy đó trả lời. Công cụ chỉ giữ cửa khi cần.
-- **Tủ chưa có bộ điều khiển đăng ký** (VD tủ id 1, 2, 6, 8, 9): **công cụ đóng vai bộ điều khiển**. Nó trả lời lệnh mở ô, báo cửa mở, rồi 6 giây sau báo đóng; khi đang giữ cửa thì không báo đóng. Chip trên thanh đầu ghi "công cụ làm bộ điều khiển".
-- Nếu ai đó đang chạy máy giả lập khác cho tủ đó (VD `simulate_demo_cabinet.py`, gửi heartbeat không MAC nên máy chủ vẫn ghi tủ "mất kết nối"), công cụ **nhường**: thấy heartbeat hay câu trả lời lệnh mở không phải của mình thì thôi trả lời. Máy kia im quá 150 giây thì công cụ trả lời lại.
+Chọn một tủ chưa có bộ điều khiển nào đang chạy (VD tủ id 1, 2, 4, 6, 8, 9) thì máy bạn **là bộ điều khiển của tủ đó**:
+
+- Chạy đúng `main.py` của Pi (cùng MQTT, heartbeat, discovery, lệnh mở / đồng bộ / khởi động lại, nhật ký lệnh) với `SIMULATION=true`. Chỉ phần cứng là giả: lớp `PhanCungAo` trong [`tu_ao.py`](tu_ao.py) thay khoá và cảm biến cửa; PostgreSQL thay bằng kho trong bộ nhớ.
+- Mỗi tủ có **MAC ảo cố định** `02:4C:4B` + 3 byte id tủ (VD tủ 4 → `02:4C:4B:00:00:04`), nên máy chủ coi là cùng một bộ điều khiển dù ai chạy, trên máy nào.
+- Chip trên thanh đầu: **tủ ảo Hoạt động** · **tủ ảo chưa gán** · **đang kiểm…** · **đã dừng** (bấm **Bật lại tủ ảo** ở mục Cửa ô). Nhật ký bộ điều khiển: `~/.lockr-kiosk-thu/tu-ao/tu-<id>/bo-dieu-khien.log`.
+- **Cửa ô:** khi chưa chạy tình huống, cửa mở nằm yên tới khi bạn bấm **Đóng cửa** (như khách thật). Trong lượt thử, cửa tự đóng sau ~6 giây, trừ khi tình huống "quên đóng" đang giữ.
+- **Mỗi tủ một người thử tại một thời điểm.** Máy khác đang chạy tủ ảo đó thì công cụ báo "máy khác đang chạy" và không bật thêm bộ điều khiển thứ hai; chọn tủ khác hoặc chờ người kia tắt.
+
+**Gán một lần.** Bộ điều khiển mới chỉ "Hoạt động" (app cho đặt đơn) khi admin đã gán MAC ảo vào tủ: chạy bảng thử cho tủ đó một lần, rồi admin vào **web admin › Thiết bị** → bộ điều khiển `02:4C:4B:…` → **Gán vào tủ**, **bỏ chọn** thử mở từng ô. Chưa gán thì bảng thử hiện dải vàng kèm đúng MAC cần gán; trong lúc chờ vẫn thử được bằng **Công cụ tạo giúp** (mở ô bằng mã vẫn chạy).
+
+Tủ có bộ điều khiển khác đang chạy (VD tủ 800001–800012 có máy giả lập trên VM) thì công cụ **gắn vào**: không chạy bộ điều khiển riêng, chỉ giữ cửa qua MQTT khi tình huống cần.
+
+## Chuẩn bị đơn
+
+Nút **Tự đặt trên app / Công cụ tạo giúp** dưới mục Tình huống:
+
+| Cách | Bạn làm | Công cụ làm |
+|---|---|---|
+| **Tự đặt trên app** (mặc định) | Đặt đơn, thanh toán, nhận mã trên app / web như khách (bằng tài khoản người gửi / người thuê trong Cài đặt). | Đọc đơn mới của tài khoản đó ở tủ đang thử (chờ tối đa 30 phút), chờ đơn tới đúng trạng thái, lấy mã rồi chấm như thường. |
+| **Công cụ tạo giúp** | Chỉ gõ mã trên kiosk. | Tạo đơn, thanh toán giả lập, cấp mã như trước — để thử nhanh. |
 
 ## Bố cục
 
@@ -122,7 +134,11 @@ Ai trả lời lệnh "mở ô" của tủ:
 
 ## Mẹo và xử lý sự cố
 
-- **Kiosk hiện "đã đóng cửa" dù công cụ đang giữ cửa mở.** Hiếm, khoảng 1 lần trong 15. Máy giả lập của tủ tự báo đóng sau vài giây; công cụ báo mở lại ngay nhưng đôi khi kiosk kịp thấy. Bấm **Chạy lại từ đầu**.
+- **Dải vàng "Tủ ảo chạy rồi nhưng tủ vẫn Mất kết nối".** MAC ảo của tủ chưa được gán: nhờ admin gán một lần (xem [Tủ ảo](#tủ-ảo)). Trong lúc chờ, chọn **Công cụ tạo giúp**.
+- **Chip "máy khác đang chạy".** Một người khác đang thử tủ này. Chọn tủ khác trong **Cài đặt**, hoặc chờ họ tắt (tối đa ~2 phút sau khi họ tắt, kể cả khi máy họ tắt ngang).
+- **"Bộ điều khiển tủ ảo dừng bất ngờ".** Xem `bo-dieu-khien.log` (đường dẫn hiện trong thông báo). Thiếu thư viện thì chạy `uv sync` trong thư mục `iot`. Xong bấm **Bật lại tủ ảo**.
+- **Tự đặt trên app nhưng công cụ "chưa thấy đơn".** Đơn phải đặt bằng đúng tài khoản người gửi / người thuê trong Cài đặt, ở đúng tủ đang thử, và đặt **sau** khi bấm tình huống.
+- **Kiosk hiện "đã đóng cửa" dù công cụ đang giữ cửa mở** (chỉ ở tủ có máy giả lập VM). Hiếm, khoảng 1 lần trong 15. Máy giả lập tự báo đóng sau vài giây; công cụ báo mở lại ngay nhưng đôi khi kiosk kịp thấy. Bấm **Chạy lại từ đầu**.
 - **Dải vàng "Máy chủ đang ghi cửa #N là MỞ".** Thường do lần trước công cụ bị tắt ngang khi đang giữ cửa. Bấm **Báo đóng ô #N**. Kể cả khi không bấm, broker cũng tự báo đóng khoảng 20 giây sau khi công cụ mất kết nối.
 - **"Tủ không còn ô thường nào trống".** Bấm **Dọn đơn thử** ở thanh trên. Công cụ sẽ:
   - huỷ đơn chưa bỏ hàng;
@@ -175,10 +191,11 @@ Cần một loại dữ liệu chuẩn bị mới thì thêm vào `CHUAN_BI` (ki
 | `bang_dieu_khien.py` | Máy chủ cục bộ (cổng 3010): bật kiosk (Vite, cổng 3002), phục vụ giao diện `web/`. |
 | `kich_ban.py` | Danh sách tình huống: bước và kết quả mong đợi. |
 | `phien_thu.py` | Chạy một lượt: dựng dữ liệu, theo dõi, chấm, thao tác KTV, dọn đơn. |
-| `cua_o.py` | Theo dõi và giữ cửa ô qua MQTT, có "di chúc" tự đóng cửa khi công cụ chết. Đóng vai bộ điều khiển cho tủ chưa có bộ điều khiển đăng ký. Danh sách tủ thật `TU_THAT` nằm ở đây. |
+| `cua_o.py` | Cửa ô của tủ đang thử: bật / tắt tủ ảo, báo "đang có người thử" (MQTT giữ lại + di chúc), theo dõi heartbeat; ở tủ có máy giả lập VM thì giữ cửa qua MQTT. Danh sách tủ thật `TU_THAT` nằm ở đây. |
+| `tu_ao.py` | Tủ ảo: chạy `main.py` thật trong tiến trình con với phần cứng giả (`PhanCungAo`), MAC ảo cố định, kho dữ liệu trong bộ nhớ; nói chuyện với bảng thử qua stdin / stdout (JSON từng dòng). |
 | `lockr_api.py` | Gọi API Lock.R (thư viện chuẩn): đăng nhập bằng email / số điện thoại, đơn, thanh toán giả lập, phiếu KTV. |
 | `cau_hinh.py` | Đọc / lưu `~/.lockr-kiosk-thu.json`: tủ, tài khoản, mật khẩu chung và mật khẩu riêng từng tài khoản. |
 | `web/` | Giao diện bảng điều khiển (HTML/CSS/JS thuần, không cần build). |
-| `../test_kiosk_thu.py` | Test offline: tình huống hợp lệ, hàm kiểm, giữ cửa, cấu hình, máy chủ cục bộ. |
+| `../test_kiosk_thu.py` | Test offline: tình huống hợp lệ, hàm kiểm, tủ ảo (MAC, môi trường, phần cứng giả, lệnh mở qua `LockerService` thật), giữ cửa, tìm đơn tự đặt, cấu hình, máy chủ cục bộ. |
 
 Thư mục nằm trong `tests/` nên khi merge, `scripts/pi-auto-update.sh` **không** khởi động lại dịch vụ trên tủ thật.

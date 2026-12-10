@@ -43,16 +43,16 @@ KIEU = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 
 
 def khoi_dong_phien(phien):
-    """Đọc danh sách tủ, chọn chế độ của tủ đang cài (có / không đóng vai bộ điều khiển), tìm ô kẹt "cửa mở"."""
+    """Đọc danh sách tủ, bật tủ ảo (hoặc gắn vào bộ điều khiển đang có) cho tủ đang cài, tìm ô kẹt "cửa mở"."""
     phien.doc_cac_tu()
     try:
         phien.chon_tu_theo_api(phien.cfg.get("locker_id"))
     except ValueError as e:
         phien.ghi(f"{e} — bấm ⚙ Cài đặt để chọn tủ khác.", "loi")
         return
-    if phien.cua.tu_tra_loi:
-        phien.ghi("Tủ đang chọn chưa có bộ điều khiển đăng ký — công cụ trả lời lệnh mở ô thay tủ (thấy máy giả "
-                  "lập khác của tủ này thì nhường).")
+    if phien.cua.che_do == "gan-vao":
+        phien.ghi("Tủ đang chọn đã có bộ điều khiển khác chạy (máy giả lập trên VM) — công cụ không chạy thêm bộ "
+                  "điều khiển, chỉ giữ cửa khi tình huống cần.")
     time.sleep(3)
     phien.tim_o_ket()
 
