@@ -47,7 +47,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
-    state = DroneState()
+    state = DroneState(battery_cells=settings.battery_cells)
 
     publisher = None
     if not args.print_only:

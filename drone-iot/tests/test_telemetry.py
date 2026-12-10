@@ -59,7 +59,7 @@ class TelemetryPayloadTest(unittest.TestCase):
                           "headingDeg": 87.5, "ageMs": 500, "stale": False})
         self.assertEqual(payload["gps"], {"fixType": 3, "satellites": 14, "ageMs": 500, "stale": False})
         self.assertEqual(payload["battery"],
-                         {"percent": 76, "voltageV": 15.83, "currentA": 12.5, "ageMs": 500, "stale": False})
+                         {"percent": 76, "percentSource": "AUTOPILOT", "voltageV": 15.83, "currentA": 12.5, "ageMs": 500, "stale": False})
         self.assertEqual(payload["velocity"],
                          {"groundSpeedMs": 6.23, "climbMs": -0.5, "ageMs": 500, "stale": False})
         self.assertEqual(payload["flight"],
@@ -82,6 +82,7 @@ class TelemetryPayloadTest(unittest.TestCase):
         self.assertIsNone(payload["position"]["headingDeg"])
         self.assertIsNone(payload["gps"]["satellites"])
         self.assertEqual(payload["battery"]["percent"], None)
+        self.assertIsNone(payload["battery"]["percentSource"])
         self.assertEqual(payload["battery"]["voltageV"], None)
         self.assertEqual(payload["battery"]["currentA"], None)
         # MAV_LANDED_STATE_UNDEFINED: không đoán là đã đáp.
@@ -98,6 +99,44 @@ class TelemetryPayloadTest(unittest.TestCase):
 
         state.set_serial_open(False)
         self.assertEqual(payload_of(state, now=7.5)["link"]["mavlink"], "disconnected")
+
+    def test_without_autopilot_percent_the_pi_estimates_from_4s_voltage(self):
+        """F1-G25 — Pixhawk chưa cấu hình BATT_CAPACITY: % ước tính theo điện áp, ghi rõ nguồn."""
+        state = DroneState(battery_cells=4)
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=16800,
+                            current_battery=-1), now=1.0)
+        battery = payload_of(state, now=1.0)["battery"]
+        self.assertEqual(battery["percent"], 100)
+        self.assertEqual(battery["percentSource"], "VOLTAGE_ESTIMATE")
+
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=14000,
+                            current_battery=-1), now=2.0)
+        self.assertEqual(payload_of(state, now=2.0)["battery"]["percent"], 0)
+
+        # 15,36 V = 3,84 V/cell ⇒ 50 %.
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=15360,
+                            current_battery=-1), now=3.0)
+        self.assertEqual(payload_of(state, now=3.0)["battery"]["percent"], 50)
+
+    def test_usb_power_or_wrong_cell_count_gives_no_estimate(self):
+        state = DroneState(battery_cells=4)
+        # Chỉ cắm USB: điện áp ~0 V.
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=0,
+                            current_battery=-1), now=1.0)
+        battery = payload_of(state, now=1.0)["battery"]
+        self.assertIsNone(battery["percent"])
+        self.assertIsNone(battery["percentSource"])
+
+        # Đặt 4S nhưng thực ra cắm pin 6S: 25,2 V = 6,3 V/cell — vô lý, không đoán bừa.
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=25200,
+                            current_battery=-1), now=2.0)
+        self.assertIsNone(payload_of(state, now=2.0)["battery"]["percent"])
+
+    def test_cell_count_is_configurable(self):
+        state = DroneState(battery_cells=3)
+        state.apply(message("SYS_STATUS", battery_remaining=-1, voltage_battery=12600,
+                            current_battery=-1), now=1.0)
+        self.assertEqual(payload_of(state, now=1.0)["battery"]["percent"], 100)
 
     def test_old_group_keeps_last_value_but_is_marked_stale(self):
         state = DroneState()
