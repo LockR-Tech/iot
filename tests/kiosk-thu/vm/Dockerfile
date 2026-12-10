@@ -14,7 +14,8 @@ RUN pip install paho-mqtt==2.1.0 pyserial==3.5 python-dotenv==1.2.1 fastapi==0.1
 WORKDIR /app
 COPY . /app
 RUN test -f /app/.kiosk-dist/index.html && test -f /app/main.py \
-    && python -m compileall -q /app/tests/kiosk-thu
+    && python -m compileall -q /app/main.py /app/config /app/infracstructure /app/services /app/hardware \
+        /app/utils /app/tests/kiosk-thu
 USER thu
 EXPOSE 3011
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
