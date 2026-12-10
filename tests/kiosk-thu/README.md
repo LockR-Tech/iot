@@ -97,6 +97,7 @@ Container `lockr-thu-kiosk` trên VM production chạy `bang_dieu_khien.py --tra
 - Cài / cập nhật: tạo gói (`git archive` của repo `iot` + bản build kiosk ở `.kiosk-dist/`), chép lên VM rồi `ssh <admin>@<VM> 'sudo bash -s -- /tmp/lockr-thu-kiosk.tar.gz' < tests/kiosk-thu/vm/cai-tren-vm.sh`. Script kiểm RAM (mỗi tủ ảo khoảng 50–60 MB; mặc định giới hạn container `BO_NHO=1600m`), build image ([`vm/Dockerfile`](vm/Dockerfile)), chạy container `--restart unless-stopped`, thêm Nginx; trạm thử không lên thì tự gỡ và bật lại máy giả lập cũ.
 - Trạng thái: `… 'sudo bash -s -- --trang-thai' < tests/kiosk-thu/vm/cai-tren-vm.sh` · gỡ: `--tat`.
 - Không tự cập nhật theo `main`: sửa công cụ xong thì chạy lại bước cài.
+- **Backend phải nhận origin `https://api.locker-drone.tech`** (biến `APP_CORS_ALLOWED_ORIGINS` trong `.env` backend trên VM, đã thêm 10/12): kiosk gọi `/api` cùng tên miền nên trình duyệt gửi Origin với mọi POST; thiếu thì nhập mã, gửi OTP… đều bị 403 ("Lỗi kết nối server"). Script cài cảnh báo nếu thiếu.
 
 ## Thêm hoặc sửa tình huống
 

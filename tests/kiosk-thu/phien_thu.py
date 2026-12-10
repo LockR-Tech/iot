@@ -156,6 +156,7 @@ class Luot:
         self.o = None
         self.o_ly_do = ""
         self.tung_cho_kiem = False      # ô từng ở "Chờ KTV kiểm tra" trong lượt này (= có phiếu cửa quên đóng)
+        self.bao_o_drone = False        # đã báo "ô drone không có phiếu cửa quên đóng" cho lượt này
         self.co_o_nao_mo = False
         self.ma_sai = "".join(random.choice("0123456789") for _ in range(6))
         self.luu_y: list[str] = []
@@ -502,6 +503,7 @@ class PhienThu:
             so_do = self.api.so_do_tu(luot.locker_id)
             o = next((c for c in so_do.get("cells") or [] if c.get("boxNumber") == luot.so_o), None)
             if o:
+                self._bao_neu_o_drone(luot, o)
                 st = o.get("status")
                 if st != luot.o:
                     ly_do = o.get("faultReason") or ""
@@ -511,6 +513,20 @@ class PhienThu:
                     luot.tung_cho_kiem = True
         self._cap_nhat_cua(luot)
         self._cham(luot)
+
+    def _bao_neu_o_drone(self, luot: Luot, o: dict):
+        """Máy chủ không mở phiếu "Cửa ô quên đóng" cho ô drone (nắp ô drone do luồng drone tự đóng mở) ⇒ lượt
+        "quên đóng" trúng ô drone sẽ không bao giờ có phiếu. Báo ngay một lần để người thử đổi sang ô thường."""
+        if luot.kb.cua != "giu" or luot.bao_o_drone or str(o.get("cellType") or "").upper() != "DRONE":
+            return
+        luot.bao_o_drone = True
+        msg = (f"Ô #{luot.so_o} là ô DRONE: máy chủ không mở phiếu \"Cửa ô quên đóng\" cho ô drone (nắp ô drone do "
+               "luồng drone tự đóng mở) nên lượt này sẽ không có phiếu. Bấm Đóng cửa rồi Dừng, đặt đơn vào ô "
+               "thường (không phải ô drone) và chạy lại.")
+        with self._lock:
+            luot.luu_y.append(msg)
+            luot.dong_thoi_gian.append({"luc": time.time(), "text": msg, "loai": "su-kien"})
+        self.ghi(msg, "canh-bao")
 
     def _cap_nhat_cua(self, luot: Luot):
         if luot.slot is None or luot.san_sang_luc is None:
