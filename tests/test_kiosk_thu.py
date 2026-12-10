@@ -799,6 +799,28 @@ class PhienThuTest(unittest.TestCase):
         self.assertEqual(luot.kiem[chi_so]["kq"], "dat")
         self.assertTrue(any("ĐÓNG" in e["text"] for e in luot.dong_thoi_gian))
 
+    def test_quen_dong_trung_o_drone_bao_ngay_mot_lan(self):
+        """Máy chủ không mở phiếu cửa quên đóng cho ô drone ⇒ lượt "quên đóng" trúng ô drone phải báo ngay."""
+        self._san_tu()
+        self.phien.luot = luot = Luot(kich_ban.tim("lay-quen-dong"), 1)
+        self.phien._chuan_bi(luot)
+        self.phien.bat_dau()
+        time.sleep(0.02)
+        mo(self.cua, 0)
+        self.api.so_do_tu.return_value = {"cells": [{"boxNumber": 1, "status": "AVAILABLE", "cellType": "DRONE"}]}
+        self.phien._mot_vong(luot)
+        self.phien._mot_vong(luot)
+        self.assertEqual(luot.so_o, 1)
+        canh_bao = [c for c in self.phien.trang_thai()["luot"]["luu_y"] if "ô DRONE" in c]
+        self.assertEqual(len(canh_bao), 1, "báo đúng một lần")
+        self.assertTrue(any(n["muc"] == "canh-bao" and "ô DRONE" in n["text"] for n in self.phien.nhat_ky))
+
+    def test_quen_dong_o_thuong_khong_bao_o_drone(self):
+        self._san_tu()
+        luot = self._luot("lay-quen-dong")
+        self.assertFalse(luot.bao_o_drone)
+        self.assertFalse(any("ô DRONE" in c for c in luot.luu_y))
+
     def test_khong_chuan_bi_thi_bat_dau_ngay_va_cua_tu_dong(self):
         self._san_tu()
         self.cua.hen_giu()           # còn hẹn từ lúc dùng tự do
