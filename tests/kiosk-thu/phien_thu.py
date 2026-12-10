@@ -3,7 +3,12 @@ dõi cửa và trạng thái ô (dữ liệu công khai của tủ), tự chấm
 kiosk / app / web rồi bấm Đúng / Sai.
 
 Công cụ không đăng nhập tài khoản nào, không tạo đơn: người thử đặt đơn trên app bằng tài khoản của mình như khách.
-Chỉ một lượt thử tại một thời điểm. Mọi gọi API nằm ngoài khoá để giao diện luôn đọc được trạng thái.
+Mỗi phiên một lượt thử tại một thời điểm. Mọi gọi API nằm ngoài khoá để giao diện luôn đọc được trạng thái.
+
+Hai cách dùng:
+- bảng thử trên máy cá nhân: MỘT phiên, người thử đổi tủ ở thanh trên (`chon_tu`), tủ ảo chạy trên máy đó;
+- trạm thử trên VM (`tram_thu.py`): mỗi tủ một phiên gắn cố định (`CauHinhTu`, `tram=True`), tủ ảo chạy thường trực,
+  ai mở link cũng thấy cùng phiên của tủ mình chọn.
 """
 from __future__ import annotations
 
@@ -11,9 +16,10 @@ import random
 import threading
 import time
 import traceback
+from urllib.parse import quote
 
 from cau_hinh import CauHinh
-from cua_o import TU_DONG_SAU_GIAY, CuaO, kiem_tu, la_tu_that
+from cua_o import TU_DONG_SAU_GIAY, CuaO, XemChung, kiem_tu, la_tu_that
 from kich_ban import KICH_BAN, KichBan, kiem_hop_le, tim
 from lockr_api import Api, ApiError
 from tu_ao import vua_tat_gan_day
@@ -21,6 +27,7 @@ from tu_ao import vua_tat_gan_day
 KHOA_MOC = "app.iot.door-left-open-alert-seconds"
 TRE_PHIEU_GIAY = 60      # phiếu thường có trong khoảng mốc → mốc + 1 phút (đo thật: ~mốc + 40 giây)
 GIU_LUOT_PHUT = 30       # thôi theo dõi một lượt sau 30 phút
+CHO_TIM_O_KET_GIAY = 3   # chờ tủ ảo báo trạng thái cửa lên máy chủ rồi mới tìm ô kẹt "cửa mở"
 
 TEN_O = {
     "AVAILABLE": "Trống", "RESERVED": "Đã giữ chỗ", "OCCUPIED": "Đang dùng", "PENDING_CHECK": "Chờ KTV kiểm tra",
@@ -51,6 +58,27 @@ def dinh_dang_giay(giay: float | None) -> str:
     if phut and s:
         return f"{phut} phút {s} giây"
     return f"{phut} phút" if phut else f"{s} giây"
+
+
+def loc_ds_tu(ds) -> list[dict]:
+    """Danh sách tủ của API → danh sách cho ô chọn tủ: mọi tủ trừ tủ thật, tủ nhận đơn trước."""
+    out = []
+    for t in ds if isinstance(ds, list) else []:
+        if not isinstance(t, dict) or t.get("id") is None or la_tu_that(t.get("id"), t.get("code")):
+            continue
+        try:
+            so = int(t["id"])
+        except (TypeError, ValueError):
+            continue
+        out.append({
+            "id": so, "code": t.get("code") or "", "name": t.get("name") or "",
+            "nhan_don": t.get("acceptingOrders") is not False,
+            "ly_do": LY_DO_KHONG_NHAN_DON.get(str(t.get("orderPauseReason") or "").upper(), ""),
+            "online": t.get("online") is True,
+            "ktv_ten": t.get("assignedTechnicianName") or "",
+        })
+    out.sort(key=lambda x: (not x["nhan_don"], str(x["code"] or x["id"]).lower()))
+    return out
 
 
 def mo_ta_cua(kb: KichBan) -> str:
@@ -111,9 +139,10 @@ def tinh_mo_dong(su_kien: list[dict], dang_giu: bool) -> tuple[float | None, flo
 
 
 class Luot:
-    def __init__(self, kb: KichBan, so: int):
+    def __init__(self, kb: KichBan, so: int, chu: str = ""):
         self.id = so
         self.kb = kb
+        self.chu = chu                  # mã trình duyệt đã bấm chạy (trạm thử: nhiều người cùng xem một tủ)
         self.giai_doan = "chuan-bi"     # chuan-bi (chờ bấm Bắt đầu) → san-sang (đang theo dõi) ; dung | loi
         self.chuan_bi_xong = False      # đã đọc xong tủ / mốc — bấm Bắt đầu được
         self.loi = ""
@@ -141,12 +170,15 @@ class Luot:
 
 
 class PhienThu:
-    def __init__(self, cfg: CauHinh | None = None, cua: CuaO | None = None, api: Api | None = None):
+    def __init__(self, cfg: CauHinh | None = None, cua: CuaO | None = None, api: Api | None = None,
+                 xem: XemChung | None = None, tram: bool = False):
         self.cfg = cfg or CauHinh()
         self.api = api or Api(self.cfg.api)
+        self.tram = tram                   # True = một tủ của trạm thử trên VM
+        self.kiosk_goc = "kiosk/" if tram else "http://127.0.0.1:3002/"
         self._lock = threading.RLock()
         self.nhat_ky: list[dict] = []
-        self.cua = cua or CuaO(self.cfg.mqtt, self.ghi, self.cfg.api)
+        self.cua = cua or CuaO(self.cfg.mqtt, self.ghi, self.cfg.api, xem=xem, bao_co_mat=not tram)
         self._so_luot = 0
         self.luot: Luot | None = None
         self.o_ket: list[dict] = []        # ô tủ đang chọn kẹt "cửa mở" lúc mở công cụ
@@ -171,6 +203,9 @@ class PhienThu:
         with self._lock:
             self.nhat_ky.append({"luc": time.time(), "muc": muc, "text": text})
             del self.nhat_ky[:-400]
+        if self.tram and muc in ("loi", "canh-bao", "thanh-cong"):
+            ma = self.cfg.get("locker_id")
+            print(f"[tủ {ma}] {text}", flush=True)  # docker logs
 
     def _moc_thoi_gian(self, luot: Luot, text: str, loai: str = "su-kien"):
         with self._lock:
@@ -195,7 +230,7 @@ class PhienThu:
     def _chon_tu_nen(self, so: int):
         try:
             self.chon_tu_theo_api(so)
-            time.sleep(3)
+            time.sleep(CHO_TIM_O_KET_GIAY)
             self.tim_o_ket()
         except ValueError as e:
             with self._lock:
@@ -230,14 +265,22 @@ class PhienThu:
         cua_minh = ((self.cua.tu_ao.dang_chay and self.cua.tu_ao.locker_id == locker_id)
                     or vua_tat_gan_day(locker_id) or self.cua.tu_ao_vua_tat(locker_id))
         ten = ma or str(locker_id)
-        if khac:
+        if khac and self.tram:
+            che_do = "ban"
+            ly_do = (f"Tủ {ten} đang được bảng thử trên một máy cá nhân chạy tủ ảo — trạm thử tự nhận lại tủ khi máy "
+                     "đó tắt bảng thử (thử lại mỗi phút).")
+        elif khac:
             che_do = "ban"
             ly_do = (f"Tủ {ten} đang được MÁY KHÁC chạy tủ ảo — mỗi tủ chỉ một người thử một lúc. Chọn tủ khác, hoặc "
                      "chờ người kia đóng bảng thử.")
+        elif so_do.get("online") is True and not cua_minh and self.tram:
+            che_do = "ban"
+            ly_do = (f"Tủ {ten} đang có bộ điều khiển khác trả lời (VD máy giả lập cũ vừa tắt — máy chủ còn ghi "
+                     "\"Hoạt động\" tới 150 giây). Trạm thử tự thử lại mỗi phút.")
         elif so_do.get("online") is True and not cua_minh:
             che_do = "ban"
-            ly_do = (f"Tủ {ten} đang có bộ điều khiển khác trả lời (VD máy giả lập demo trên VM) — công cụ không chạy "
-                     "thêm bộ điều khiển thứ hai. Chọn tủ khác.")
+            ly_do = (f"Tủ {ten} đang có bộ điều khiển khác trả lời (VD trạm thử kiosk ảo trên VM) — công cụ không "
+                     "chạy thêm bộ điều khiển thứ hai. Chọn tủ khác, hoặc thử trên link chung của trạm thử.")
         else:
             che_do, ly_do = "tu-ao", ""
         so_o = max([c.get("boxNumber") or 0 for c in so_do.get("cells") or []] + [1])
@@ -304,23 +347,16 @@ class PhienThu:
             return list(self.ds_tu)
         if not isinstance(ds, list):
             return list(self.ds_tu)
-        out = []
-        for t in ds:
-            if not isinstance(t, dict) or t.get("id") is None or la_tu_that(t.get("id"), t.get("code")):
-                continue
-            out.append({
-                "id": int(t["id"]), "code": t.get("code") or "", "name": t.get("name") or "",
-                "nhan_don": t.get("acceptingOrders") is not False,
-                "ly_do": LY_DO_KHONG_NHAN_DON.get(str(t.get("orderPauseReason") or "").upper(), ""),
-                "online": t.get("online") is True,
-                "ktv_ten": t.get("assignedTechnicianName") or "",
-            })
-            if t.get("code"):
-                self._ma_tu[int(t["id"])] = t["code"]
-        out.sort(key=lambda x: (not x["nhan_don"], str(x["code"] or x["id"]).lower()))
-        with self._lock:
-            self.ds_tu = out
+        out = loc_ds_tu(ds)
+        self.dat_ds_tu(out)
         return list(out)
+
+    def dat_ds_tu(self, ds: list[dict]):
+        with self._lock:
+            self.ds_tu = list(ds)
+            for t in ds:
+                if t.get("code"):
+                    self._ma_tu[int(t["id"])] = t["code"]
 
     def tim_o_ket(self) -> list[dict]:
         """Ô mà máy chủ còn ghi "cửa mở" trong khi tủ ảo đang đóng — thường do lần trước công cụ bị tắt ngang."""
@@ -341,7 +377,7 @@ class PhienThu:
         return ket
 
     # ------------------------------------------------------------------ chạy / bắt đầu / dừng
-    def chay(self, kich_ban_id: str) -> Luot:
+    def chay(self, kich_ban_id: str, chu: str = "") -> Luot:
         kb = tim(kich_ban_id)
         if kb is None:
             raise ValueError(f"Không có tình huống {kich_ban_id}")
@@ -350,7 +386,7 @@ class PhienThu:
             self._dung_luot(cu, ly_do="Chạy tình huống khác")
         with self._lock:
             self._so_luot += 1
-            luot = Luot(kb, self._so_luot)
+            luot = Luot(kb, self._so_luot, str(chu or "")[:40])
             self.luot = luot
         self.ghi(f"▶ {kb.ten}", "tieu-de")
         threading.Thread(target=self._chuan_bi, args=(luot,), daemon=True, name=f"luot-{luot.id}").start()
@@ -580,14 +616,14 @@ class PhienThu:
         out = {
             "cau_hinh": cfg, "mqtt": self.cua.ket_noi, "nhat_ky": nhat_ky, "kiosk_url": None,
             "o_ket": list(self.o_ket), "luot": None, "bay_gio": time.time(), "tu": list(self.ds_tu),
-            "kich_ban": [self._kb_json(k) for k in KICH_BAN], "ly_do_ban": self.ly_do_ban,
+            "kich_ban": self._kb_tat_ca(), "ly_do_ban": self.ly_do_ban,
             "dang_doi_tu": self.dang_doi_tu,
         }
         locker_id = cfg["locker_id"]
         ma = self._ma_tu.get(locker_id) if isinstance(locker_id, int) else None
         if isinstance(locker_id, int) and not la_tu_that(locker_id, ma):
             if ma:
-                out["kiosk_url"] = f"http://127.0.0.1:3002/?lockerId={locker_id}&lockerCode={ma}"
+                out["kiosk_url"] = f"{self.kiosk_goc}?lockerId={locker_id}&lockerCode={quote(ma)}"
             else:
                 threading.Thread(target=self.ma_tu, args=(locker_id,), daemon=True).start()
         tu_ao = self.cua.tu_ao
@@ -597,14 +633,14 @@ class PhienThu:
             "cua_mo": self.cua.cua_dang_mo(), "so_o": self.cua.phan_cung.get("so_o") or 0,
             "hen_giu": self.cua.co_hen() is not None, "giu": self.cua.thong_tin_giu(),
             "tu_dong_sau": TU_DONG_SAU_GIAY,
-            "log": str(tu_ao.file_log()) if tu_ao.locker_id is not None else "",
+            "log": str(tu_ao.file_log()) if tu_ao.locker_id is not None and not self.tram else "",
         }
         if luot is None:
             return out
         r = self.nhin(luot)
         kb = luot.kb
         out["luot"] = {
-            "id": luot.id, "kb": kb.id, "giai_doan": luot.giai_doan, "loi": luot.loi,
+            "id": luot.id, "kb": kb.id, "chu": luot.chu, "giai_doan": luot.giai_doan, "loi": luot.loi,
             "chuan_bi_xong": luot.chuan_bi_xong, "bat_dau": luot.bat_dau, "san_sang_luc": luot.san_sang_luc,
             "locker_code": luot.locker_code, "so_o": luot.so_o, "moc": luot.moc, "ktv_ten": luot.ktv_ten,
             "o": luot.o, "ten_o": TEN_O.get(luot.o, luot.o or "—"), "o_ly_do": luot.o_ly_do,
@@ -621,6 +657,10 @@ class PhienThu:
             "dong_thoi_gian": list(luot.dong_thoi_gian),
         }
         return out
+
+    @staticmethod
+    def _kb_tat_ca() -> list[dict]:
+        return [PhienThu._kb_json(k) for k in KICH_BAN]
 
     @staticmethod
     def _kb_json(k: KichBan) -> dict:

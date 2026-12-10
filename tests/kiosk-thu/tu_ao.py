@@ -9,8 +9,9 @@ setup / mở / đóng / đồng bộ, báo trạng thái cửa, nhật ký đi�
   `~/.lockr-kiosk-thu/tu-ao/` (không ghi vào repo, không đọc `.env` của repo).
 - Bluetooth tắt.
 
-Mỗi tủ ảo có một MAC ảo cố định (`mac_ao`): admin gán MAC đó vào tủ MỘT lần (web admin › Thiết bị, hoặc script) là
-tủ hiện "Hoạt động" mỗi khi có người chạy tủ ảo — app đặt đơn, mở ô, thông báo… chạy như tủ thật.
+Mỗi tủ ảo có một MAC cố định (`mac_tu`): MAC ảo `02:4C:4B…` (admin gán vào tủ MỘT lần — web admin › Thiết bị, hoặc
+script), riêng các tủ demo 800001–800013 dùng đúng MAC demo mà seed-demo đã gán sẵn (`mac_demo`). Tủ ảo chạy là tủ
+"Hoạt động" — app đặt đơn, mở ô, thông báo… chạy như tủ thật.
 
 Tiến trình con (`python tu_ao.py --chay`, biến môi trường do `moi_truong()` dựng) nói chuyện với bảng thử qua:
 - stdin: mỗi dòng một lệnh JSON — {"lenh": "dong", "o": slot, "ep": false} · {"lenh": "giu", "o": slot, "bat": true}
@@ -52,6 +53,30 @@ def la_mac_ao(mac) -> bool:
     return str(mac or "").upper().startswith("02:4C:4B:")
 
 
+TU_DEMO = range(800001, 800014)   # tủ demo do seed-demo tạo (ngoài dải này không bao giờ dùng MAC demo)
+
+
+def mac_demo(locker_id) -> str:
+    """MAC mà seed-demo đã gán cho tủ demo `locker_id` (cùng công thức với dữ liệu seed)."""
+    so = int(locker_id)
+    if so not in TU_DEMO:
+        raise ValueError(f"Tủ {so} không phải tủ demo")
+    return "D8:3A:DD:" + ":".join(f"{(so * 7 + k * 13) % 256:02X}" for k in range(3))
+
+
+def mac_tu(locker_id) -> str:
+    """MAC của bộ điều khiển ảo cho tủ: tủ demo ⇒ MAC demo đã gán sẵn, tủ khác ⇒ MAC ảo 02:4C:4B…"""
+    return mac_demo(locker_id) if int(locker_id) in TU_DEMO else mac_ao(locker_id)
+
+
+def mac_hop_le(mac, locker_id) -> bool:
+    """Tiến trình tủ ảo chỉ chạy với ĐÚNG MAC của tủ đó (không bao giờ MAC của Pi thật)."""
+    try:
+        return str(mac or "").upper() == mac_tu(locker_id)
+    except (TypeError, ValueError):
+        return False
+
+
 def thu_muc_tu(locker_id) -> Path:
     return thu_muc_goc() / f"tu-{int(locker_id)}"
 
@@ -75,7 +100,7 @@ def moi_truong(locker_id: int, ma_tu: str, so_o: int, broker_url: str, api_url: 
         "HARDWARE_BACKEND": "rs485",          # SIMULATION=true ⇒ không mở cổng serial nào
         "LOCKER_ID": str(locker_id),
         "LOCKER_CODE": ma_tu or f"TU-{locker_id}",
-        "MAC_ADDRESS": mac_ao(locker_id),
+        "MAC_ADDRESS": mac_tu(locker_id),
         "FIRMWARE_VERSION": PHIEN_BAN,
         "SIM_SLOTS": str(max(1, int(so_o))),
         "GPIO_SLAVE_ID": "1",
@@ -442,8 +467,9 @@ def _chay_trong_tien_trinh_con():
         return 2
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from cua_o import la_tu_that
-    if la_tu_that(os.environ.get("LOCKER_ID"), os.environ.get("LOCKER_CODE")) or not la_mac_ao(os.environ.get("MAC_ADDRESS")):
-        kenh(su_kien="loi", thong_bao="Từ chối: tủ thật hoặc MAC không phải MAC ảo")
+    if (la_tu_that(os.environ.get("LOCKER_ID"), os.environ.get("LOCKER_CODE"))
+            or not mac_hop_le(os.environ.get("MAC_ADDRESS"), os.environ.get("LOCKER_ID"))):
+        kenh(su_kien="loi", thong_bao="Từ chối: tủ thật hoặc MAC không phải MAC của tủ ảo này")
         return 2
     sys.path.insert(0, str(IOT))
     try:

@@ -76,3 +76,27 @@ class CauHinh:
             self.path.write_text(json.dumps(luu, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
             pass
+
+
+class CauHinhTu:
+    """Cấu hình CỐ ĐỊNH một tủ — trạm thử trên VM: mỗi tủ một phiên thử, không ghi file, không đổi tủ."""
+
+    def __init__(self, locker_id, api: str | None = None, mqtt: str | None = None):
+        so = int(locker_id)
+        if so <= 0 or la_tu_that(so):
+            raise ValueError(f"Tủ {so} không dùng được cho trạm thử")
+        self.path = None
+        self.api = (api or os.environ.get("LOCKR_API") or API_MAC_DINH).rstrip("/")
+        self.mqtt = mqtt or os.environ.get("LOCKR_MQTT") or MQTT_MAC_DINH
+        self._id = so
+
+    def get(self, k):
+        return self._id if k == "locker_id" else None
+
+    def cong_khai(self) -> dict:
+        return {"api": self.api, "mqtt": self.mqtt, "file": "", "locker_id": self._id}
+
+    def dat_tu(self, locker_id) -> int:
+        if str(locker_id) != str(self._id):
+            raise ValueError("Phiên thử này gắn cố định với một tủ")
+        return self._id

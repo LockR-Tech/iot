@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lock.R · Thử kiosk ảo</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230e7490'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3' stroke='white' stroke-width='2' fill='none'/%3E%3Crect x='6' y='11' width='12' height='8' rx='2' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
@@ -23,7 +23,7 @@
       <select id="chonTu" aria-label="Tủ ảo để thử"><option value="">Đang tải danh sách tủ…</option></select>
     </label>
     <div class="top-status">
-      <span class="chip chip-dark" id="chipTu" title="Tủ ảo trên máy này">Tủ ảo —</span>
+      <span class="chip chip-dark" id="chipTu" title="Tủ ảo đang chọn">Tủ ảo —</span>
       <span class="chip chip-dark" id="chipKiosk"><i class="dot"></i>Kiosk</span>
     </div>
   </header>
@@ -81,6 +81,6 @@
   </main>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <script src="/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

@@ -6,8 +6,11 @@ Mọi tủ trên hệ thống là tủ ảo, TRỪ tủ thật trong `TU_THAT` (
 Chế độ (`che_do`):
 - "tu-ao": máy này chạy ĐÚNG phần mềm bộ điều khiển của Pi (`main.py`) cho tủ đó, chỉ khoá và cảm biến cửa là giả.
   Cửa tự đóng vài giây sau khi mở (= khách đóng cửa ngay), trừ khi bảng thử giữ cửa (= khách quên đóng).
-- "ban": tủ đang bận — máy khác đang chạy tủ ảo của tủ này, hoặc tủ đang có bộ điều khiển khác trả lời (VD máy giả
-  lập demo trên VM). Công cụ không chạy bộ điều khiển thứ hai.
+- "ban": tủ đang bận — máy khác đang chạy tủ ảo của tủ này, hoặc tủ đang có bộ điều khiển khác trả lời (VD trạm thử
+  trên VM). Công cụ không chạy bộ điều khiển thứ hai.
+
+Trạm thử trên VM chạy nhiều tủ trong một tiến trình: các `CuaO` dùng chung một kết nối theo dõi (`XemChung`) và không
+báo "có mặt" (máy chủ VM là nơi chạy tủ ảo thường trực; bảng thử trên máy cá nhân thấy tủ "Hoạt động" nên tự nhường).
 """
 from __future__ import annotations
 
@@ -82,13 +85,82 @@ def _tao_client(broker_url: str, ten: str, keepalive: int):
     return client, u.hostname, u.port or default_port, keepalive
 
 
+class XemChung:
+    """MỘT kết nối MQTT theo dõi heartbeat + tin "có mặt" cho nhiều tủ, chuyển tin tới đúng `CuaO` của tủ đó."""
+
+    def __init__(self, broker_url: str):
+        self._lock = threading.RLock()
+        self._cua: dict[int, "CuaO"] = {}
+        self.ket_noi = False
+        client, host, port, keepalive = _tao_client(broker_url, "xem-chung", 30)
+        client.on_connect = self._khi_ket_noi
+        client.on_disconnect = self._khi_mat_ket_noi
+        client.on_message = self._khi_co_tin
+        client.reconnect_delay_set(1, 10)
+        self.client = client
+        client.connect_async(host, port, keepalive)
+        client.loop_start()
+
+    def dang_ky(self, locker_id: int, cua: "CuaO"):
+        with self._lock:
+            self._cua[int(locker_id)] = cua
+        cua.ket_noi = self.ket_noi
+        if self.ket_noi:
+            CuaO._nghe(self.client, int(locker_id), True)
+
+    def huy(self, locker_id: int, cua: "CuaO"):
+        with self._lock:
+            if self._cua.get(int(locker_id)) is not cua:
+                return
+            del self._cua[int(locker_id)]
+        if self.ket_noi:
+            CuaO._nghe(self.client, int(locker_id), False)
+
+    def _khi_ket_noi(self, client, userdata, flags, reason_code, properties=None):
+        self.ket_noi = not getattr(reason_code, "is_failure", False)
+        with self._lock:
+            ds = dict(self._cua)
+        for locker_id, cua in ds.items():
+            cua.ket_noi = self.ket_noi
+            if self.ket_noi:
+                CuaO._nghe(client, locker_id, True)
+
+    def _khi_mat_ket_noi(self, client, userdata, flags, reason_code, properties=None):
+        self.ket_noi = False
+        with self._lock:
+            ds = list(self._cua.values())
+        for cua in ds:
+            cua.ket_noi = False
+
+    def _khi_co_tin(self, client, userdata, msg):
+        parts = msg.topic.split("/")
+        try:
+            locker_id = int(parts[-1] if msg.topic.startswith("lockr-kiosk-thu/") else parts[1])
+        except (IndexError, ValueError):
+            return
+        with self._lock:
+            cua = self._cua.get(locker_id)
+        if cua is not None:
+            cua._khi_co_tin(client, userdata, msg)
+
+    def tat(self):
+        try:
+            self.client.disconnect()
+            self.client.loop_stop()
+        except Exception:
+            pass
+
+
 class CuaO:
-    def __init__(self, broker_url: str, ghi_log, api_url: str = ""):
+    def __init__(self, broker_url: str, ghi_log, api_url: str = "", xem: XemChung | None = None,
+                 bao_co_mat: bool = True):
         from tu_ao import BoDieuKhienAo
 
         self.broker_url = broker_url
         self.api_url = api_url
         self._log = ghi_log
+        self._chung = xem                     # kết nối theo dõi dùng chung (trạm thử trên VM) hoặc None
+        self.bao_co_mat = bao_co_mat
         self._lock = threading.RLock()
         self.locker_id: int | None = None
         self.ma_tu = ""
@@ -104,6 +176,10 @@ class CuaO:
         self.phan_cung: dict = {"mo": [], "giu": [], "tu_dong_sau": TU_DONG_SAU_GIAY, "so_o": 0}
         self.tu_ao = BoDieuKhienAo(ghi_log, self._khi_phan_cung)
         self.ma_may = ma_may()
+        self._xem = None
+        if xem is not None:
+            self.ket_noi = xem.ket_noi
+            return
         client, host, port, keepalive = _tao_client(broker_url, "xem", 30)
         client.on_connect = self._khi_ket_noi
         client.on_disconnect = self._khi_mat_ket_noi
@@ -158,7 +234,11 @@ class CuaO:
             self._su_kien.clear()
             self._hb_la.clear()
             self.hb_minh_luc = 0.0
-        if self.ket_noi:
+        if self._chung is not None:
+            if cu is not None:
+                self._chung.huy(cu, self)
+            self._chung.dang_ky(locker_id, self)
+        elif self.ket_noi:
             if cu is not None:
                 self._nghe(self._xem, cu, False)
             self._nghe(self._xem, locker_id, True)
@@ -207,6 +287,8 @@ class CuaO:
     def _bao_co_mat(self, locker_id: int):
         """Tin giữ lại "máy này đang chạy tủ ảo của tủ X". Tắt (kể cả tắt ngang, nhờ di chúc) ⇒ tin "đã tắt"."""
         self._xoa_co_mat()
+        if not self.bao_co_mat:
+            return
         topic = TOPIC_CO_MAT.format(id=locker_id)
         client, host, port, _ = _tao_client(self.broker_url, "co-mat", 30)
         client.will_set(topic, json.dumps({"may": self.ma_may, "tat": True}), qos=1, retain=True)
@@ -441,6 +523,10 @@ class CuaO:
         self.huy_hen()
         self.tha(dong=True)
         self._tat_tu_ao()
+        if self._chung is not None:
+            if self.locker_id is not None:
+                self._chung.huy(self.locker_id, self)
+            return
         try:
             self._xem.disconnect()
             self._xem.loop_stop()

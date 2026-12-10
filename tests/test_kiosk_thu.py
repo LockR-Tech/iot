@@ -23,8 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "kiosk-thu"))
 import bang_dieu_khien  # noqa: E402
 import cua_o  # noqa: E402
 import kich_ban  # noqa: E402
-from cau_hinh import CauHinh  # noqa: E402
-from phien_thu import Luot, Nhin, PhienThu, tinh_mo_dong  # noqa: E402
+import phien_thu  # noqa: E402
+import tram_thu  # noqa: E402
+from cau_hinh import CauHinh, CauHinhTu  # noqa: E402
+from phien_thu import Luot, Nhin, PhienThu, loc_ds_tu, tinh_mo_dong  # noqa: E402
 
 
 # ---------------------------------------------------------------- MQTT giả
@@ -357,6 +359,20 @@ class TuAoTest(unittest.TestCase):
         for that in ((7, "X"), (99, "CAB-TU01")):
             with self.assertRaises(ValueError):
                 self.tu_ao.moi_truong(*that, 7, "tcp://b:1883", "")
+
+    def test_tu_demo_dung_mac_demo_da_gan(self):
+        t = self.tu_ao
+        self.assertEqual(t.mac_tu(800011), "D8:3A:DD:4D:5A:67")  # cùng công thức seed-demo
+        self.assertEqual(t.mac_tu(800001), t.mac_demo(800001))
+        self.assertEqual(t.mac_tu(4), t.mac_ao(4))
+        self.assertEqual(t.mac_tu(800014), t.mac_ao(800014))   # ngoài dải demo ⇒ MAC ảo
+        with self.assertRaises(ValueError):
+            t.mac_demo(4)
+        self.assertTrue(t.mac_hop_le("d8:3a:dd:4d:5a:67", 800011))
+        self.assertFalse(t.mac_hop_le(t.mac_ao(800011), 800011))
+        self.assertFalse(t.mac_hop_le("D8:3A:DD:4D:5A:67", "x"))
+        env = t.moi_truong(800011, "CAB-D", 4, "tcp://localhost:1883", "")
+        self.assertEqual(env["MAC_ADDRESS"], "D8:3A:DD:4D:5A:67")
 
     def test_vua_tat_gan_day(self):
         self.assertFalse(self.tu_ao.vua_tat_gan_day(4))
@@ -958,6 +974,289 @@ class BangDieuKhienTest(unittest.TestCase):
     def test_host_la_bi_chan(self):
         st, _ = self.goi("/api/trang-thai", headers={"Host": "evil.example:80"})
         self.assertEqual(st, 403)
+
+
+# ---------------------------------------------------------------- trạm thử trên VM
+class XemChungTest(unittest.TestCase):
+    """Nhiều tủ dùng chung một kết nối theo dõi; tủ của trạm thử không báo "có mặt"."""
+
+    def setUp(self):
+        FakeClient.tat_ca.clear()
+        for p in (mock.patch.object(cua_o, "_tao_client", _tao_client_gia),
+                  mock.patch.object(cua_o, "CHO_CO_MAT_GIAY", 0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.xem = cua_o.XemChung("tcp://localhost:1883")
+        self.log = []
+
+    def _cua(self, locker_id):
+        cua = cua_o.CuaO("tcp://localhost:1883", lambda text, muc="": self.log.append(text), xem=self.xem,
+                         bao_co_mat=False)
+        cua.tu_ao = _TuAoGia()
+        cua.chon_tu(locker_id, f"CAB-{locker_id}")
+        return cua
+
+    def test_mot_ket_noi_chuyen_tin_dung_tu(self):
+        a, b = self._cua(4), self._cua(5)
+        self.assertEqual(len(FakeClient.tat_ca), 1)  # chỉ kết nối của XemChung
+        self.assertFalse(a.ket_noi)
+        self.xem._khi_ket_noi(self.xem.client, None, None, 0)
+        self.assertTrue(a.ket_noi and b.ket_noi)
+        self.xem._khi_co_tin(None, None, _Msg("lockr-kiosk-thu/tu-ao/5", json.dumps({"may": "khac", "luc": 1})))
+        self.assertIsNotNone(b.co_mat_khac())
+        self.assertIsNone(a.co_mat_khac())
+        a.dat_che_do("tu-ao", 3)
+        a.tu_ao.mac = "02:4C:4B:00:00:04"
+        self.xem._khi_co_tin(None, None, _Msg("cabinet/4/heartbeat", json.dumps({"macAddress": "02:4C:4B:00:00:04"})))
+        self.assertGreater(a.hb_minh_luc, 0)
+        self.assertEqual(b.hb_minh_luc, 0)
+        self.xem._khi_co_tin(None, None, _Msg("cabinet/x/heartbeat", "{}"))  # tin rác: bỏ qua
+        self.xem._khi_mat_ket_noi(None, None, None, 0)
+        self.assertFalse(a.ket_noi or b.ket_noi)
+
+    def test_tu_tram_khong_bao_co_mat_va_huy_khi_tat(self):
+        a = self._cua(4)
+        a.dat_che_do("tu-ao", 3)
+        self.assertTrue(a.tu_ao_chay)
+        self.assertEqual(len(FakeClient.tat_ca), 1)  # không có kết nối "có mặt" (di chúc) nào
+        a.dong_tat_ca()
+        self.assertNotIn(4, self.xem._cua)
+        self.assertFalse(self.xem.client.ngat)    # kết nối chung vẫn dùng cho tủ khác
+        self.xem.tat()
+        self.assertTrue(self.xem.client.ngat)
+
+
+class TramThuTest(unittest.TestCase):
+    def setUp(self):
+        FakeClient.tat_ca.clear()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for p in (mock.patch.object(cua_o, "_tao_client", _tao_client_gia),
+                  mock.patch.object(cua_o, "CHO_CO_MAT_GIAY", 0),
+                  mock.patch.object(phien_thu, "CHO_TIM_O_KET_GIAY", 0),
+                  mock.patch.object(tram_thu, "GIAN_CACH_BAT_GIAY", 0),
+                  mock.patch.dict(os.environ, {"KIOSK_THU_TU_AO_DIR": tmp.name})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.api = mock.Mock()
+        self.api.ds_tu.return_value = [
+            {"id": 7, "code": "CAB-TU01", "online": True},
+            {"id": 4, "code": "CAB-B", "name": "Bốn", "acceptingOrders": True},
+            {"id": 800011, "code": "CAB-D", "acceptingOrders": False, "orderPauseReason": "MAINTENANCE"},
+        ]
+        self.so_do = {4: {"code": "CAB-B", "online": None, "cells": [{"boxNumber": 3}]},
+                      800011: {"code": "CAB-D", "online": None, "cells": [{"boxNumber": 6}]}}
+        self.api.so_do_tu.side_effect = lambda i: self.so_do[int(i)]
+        self.api.cai_dat_cong_khai.return_value = {}
+        self.xem = cua_o.XemChung("tcp://localhost:1883")
+        self.xem.ket_noi = True
+        self.tram = tram_thu.TramThu("https://api.example", "tcp://localhost:1883", api=self.api, xem=self.xem,
+                                     tao_phien=self._phien)
+        self.addCleanup(self.tram.tat)
+
+    def _phien(self, locker_id):
+        log = []
+        cua = cua_o.CuaO("tcp://x", lambda text, muc="": log.append(text), xem=self.xem, bao_co_mat=False)
+        cua.tu_ao = _TuAoGia()
+        p = PhienThu(CauHinhTu(locker_id, "https://api.example", "tcp://x"), cua=cua, api=self.api, tram=True)
+        p._kiem_gan = lambda *a: None
+        p._theo_doi = lambda luot: None
+        return p
+
+    def _cho(self, dk, giay=3):
+        han = time.time() + giay
+        while time.time() < han and not dk():
+            time.sleep(0.02)
+        return dk()
+
+    def test_moi_tu_tru_tu_that_va_loc_theo_env(self):
+        ds = self.tram.doc_cac_tu()
+        self.assertEqual([t["id"] for t in ds], [4, 800011])   # tủ nhận đơn trước, không có tủ thật
+        self.assertEqual(sorted(self.tram.phien), [4, 800011])
+        self.assertEqual(self.tram.phien[4].ds_tu, ds)
+        self.assertEqual(tram_thu.chi_tu_tu_env("3, 4;7,x"), {3, 4})
+        self.assertIsNone(tram_thu.chi_tu_tu_env(""))
+        self.tram.chi_tu = {4}
+        self.assertEqual([t["id"] for t in self.tram.doc_cac_tu()], [4])
+        with self.assertRaisesRegex(ValueError, "THẬT"):
+            self.tram.phien_cua(7)
+        with self.assertRaises(ValueError):
+            self.tram.phien_cua(999)
+        with self.assertRaises(ValueError):
+            self.tram.phien_cua("")
+        self.assertIs(self.tram.phien_cua("4"), self.tram.phien[4])
+
+    def test_bat_tu_va_thu_lai_khi_bo_dieu_khien_cu_con_hoat_dong(self):
+        self.so_do[800011]["online"] = True     # máy giả lập cũ vừa tắt: máy chủ còn ghi "Hoạt động"
+        self.tram.doc_cac_tu()
+        a, d = self.tram.phien[4], self.tram.phien[800011]
+        self.tram._bat(a)
+        self.tram._bat(d)
+        self.assertTrue(a.cua.tu_ao_chay)
+        self.assertEqual(d.cua.che_do, "ban")
+        self.assertIn("tự thử lại", d.ly_do_ban)
+        self.assertEqual(tram_thu.tinh_trang(d), "ban")
+        self.so_do[800011]["online"] = False
+        self.tram.mot_vong_giu_chay()
+        self.assertTrue(self._cho(lambda: d.cua.tu_ao_chay))
+        self.assertEqual(a.cua.tu_ao.so_lan_bat, 1)       # tủ đang chạy thì không bật lại
+
+    def test_khong_bat_lai_khi_dang_co_luot(self):
+        self.tram.doc_cac_tu()
+        a = self.tram.phien[4]
+        self.tram._bat(a)
+        a.cua.tu_ao.tat()                                  # tiến trình con chết
+        a.luot = Luot(kich_ban.tim("ma-sai"), 1)
+        a.luot.giai_doan = "san-sang"
+        self.tram.mot_vong_giu_chay()
+        time.sleep(0.1)
+        self.assertEqual(a.cua.tu_ao.so_lan_bat, 1)
+        a.luot.giai_doan = "dung"
+        self.tram.mot_vong_giu_chay()
+        self.assertTrue(self._cho(lambda: a.cua.tu_ao.so_lan_bat == 2))
+
+    def test_trang_thai_theo_tu(self):
+        self.tram.doc_cac_tu()
+        a = self.tram.phien[4]
+        self.tram._bat(a)
+        a.tu_ao_gan = True
+        tt = self.tram.trang_thai("4")
+        self.assertEqual(tt["cau_hinh"]["locker_id"], 4)
+        self.assertEqual(tt["kiosk_url"], "kiosk/?lockerId=4&lockerCode=CAB-B")
+        self.assertEqual(tt["tu_ao"]["log"], "")             # không lộ đường dẫn trên máy chủ
+        self.assertEqual(tt["tram"]["che_do"], "vm")
+        tinh = {t["id"]: t["tinh_trang"] for t in tt["tu"]}
+        self.assertEqual(tinh, {4: "hoat-dong", 800011: "tat"})
+        a.luot = Luot(kich_ban.tim("ma-sai"), 1, "abc")
+        self.assertTrue(next(t for t in self.tram.trang_thai("4")["tu"] if t["id"] == 4)["dang_thu"])
+        rong = self.tram.trang_thai(None)
+        self.assertIsNone(rong["cau_hinh"]["locker_id"])
+        self.assertEqual(len(rong["kich_ban"]), len(kich_ban.KICH_BAN))
+        self.assertIsNone(self.tram.trang_thai("7")["cau_hinh"]["locker_id"])
+
+    def test_luot_ghi_nguoi_chay(self):
+        self.tram.doc_cac_tu()
+        a = self.tram.phien[4]
+        self.tram._bat(a)
+        luot = a.chay("ma-sai", chu="trinh-duyet-1")
+        self.assertEqual(luot.chu, "trinh-duyet-1")
+        self.assertTrue(self._cho(lambda: a.trang_thai()["luot"]["chu"] == "trinh-duyet-1"))
+
+    def test_tat_tat_moi_tu(self):
+        self.tram.doc_cac_tu()
+        for p in self.tram.phien.values():
+            self.tram._bat(p)
+        self.tram.tat()
+        self.assertTrue(all(p.cua.tu_ao.da_tat for p in self.tram.phien.values()))
+        self.assertTrue(self.xem.client.ngat)
+
+    def test_loc_ds_tu(self):
+        self.assertEqual(loc_ds_tu(None), [])
+        self.assertEqual(loc_ds_tu([{"id": "x"}, {"code": "A"}, 5]), [])
+        ds = loc_ds_tu([{"id": 9, "code": "b", "acceptingOrders": False, "orderPauseReason": "installing"},
+                        {"id": 8, "code": "A"}])
+        self.assertEqual([t["id"] for t in ds], [8, 9])
+        self.assertEqual(ds[1]["ly_do"], "đang lắp đặt")
+        with self.assertRaises(ValueError):
+            CauHinhTu(7)
+        cfg = CauHinhTu(4, "https://x/", "tcp://y")
+        self.assertEqual((cfg.get("locker_id"), cfg.api, cfg.cong_khai()["file"]), (4, "https://x", ""))
+        self.assertEqual(cfg.dat_tu("4"), 4)
+        with self.assertRaises(ValueError):
+            cfg.dat_tu(5)
+
+
+class BangDieuKhienTramTest(unittest.TestCase):
+    """Chế độ trạm thử: mọi yêu cầu mang `tu`, kiosk phục vụ ở /kiosk/, nhận Host tên miền công khai."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dist = Path(tmp.name)
+        (self.dist / "assets").mkdir()
+        (self.dist / "index.html").write_text("<html>KIOSK</html>", encoding="utf-8")
+        (self.dist / "assets" / "a.js").write_text("console.log(1)", encoding="utf-8")
+        self.phien = mock.Mock()
+        self.phien.chay.return_value = mock.Mock(id=3)
+        self.phien.thao_tac_cua.return_value = "ok"
+        self.tram = mock.Mock()
+        self.tram.trang_thai.side_effect = lambda tu: {"tu_chon": tu}
+        self.tram.ds_tinh_trang.return_value = []
+
+        def phien_cua(tu):
+            if str(tu) != "4":
+                raise ValueError("Chọn tủ ở thanh trên cùng")
+            return self.phien
+        self.tram.phien_cua.side_effect = phien_cua
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), bang_dieu_khien.tao_handler(None, None, 1))
+        self.cong = self.server.server_address[1]
+        self.server.RequestHandlerClass = bang_dieu_khien.tao_handler(
+            None, None, self.cong, self.tram, ("api.example.test",), self.dist)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    goi = BangDieuKhienTest.goi
+
+    def post(self, path, body, host=None):
+        h = {"Content-Type": "application/json"}
+        if host:
+            h["Host"] = host
+        st, raw = self.goi(path, json.dumps(body), h)
+        return st, json.loads(raw or b"{}")
+
+    def test_trang_thai_theo_tu_va_ten_mien(self):
+        st, raw = self.goi("/api/trang-thai?tu=4", headers={"Host": "api.example.test"})
+        self.assertEqual(st, 200)
+        d = json.loads(raw)
+        self.assertEqual(d["tu_chon"], "4")
+        self.assertTrue(d["kiosk"]["chay"])
+        st, _ = self.goi("/api/trang-thai", headers={"Host": "khac.example.test"})
+        self.assertEqual(st, 403)
+
+    def test_thao_tac_mang_tu_va_nguoi_chay(self):
+        st, d = self.post("/api/chay", {"tu": 4, "ai": "trinh-duyet-1", "id": "ma-sai"})
+        self.assertEqual((st, d["luot"]), (200, 3))
+        self.phien.chay.assert_called_once_with("ma-sai", chu="trinh-duyet-1")
+        st, d = self.post("/api/chay", {"tu": None, "id": "ma-sai"})
+        self.assertEqual(st, 400)
+        self.assertIn("Chọn tủ", d["loi"])
+        st, _ = self.post("/api/chon-tu", {"locker_id": 4})
+        self.assertEqual(st, 200)
+        self.phien.chon_tu.assert_not_called()                  # trạm thử: chọn tủ ở trình duyệt
+
+    def test_gioi_han_bat_lai_tu_ao(self):
+        st, _ = self.post("/api/cua", {"tu": 4, "viec": "bat-tu-ao"})
+        self.assertEqual(st, 200)
+        st, d = self.post("/api/cua", {"tu": 4, "viec": "bat-tu-ao"})
+        self.assertEqual(st, 400)
+        self.assertIn("chờ", d["loi"])
+        self.assertEqual(self.phien.thao_tac_cua.call_count, 1)
+        st, _ = self.post("/api/cua", {"tu": 4, "viec": "dong"})   # thao tác thường không bị giới hạn
+        self.assertEqual(st, 200)
+        self.post("/api/doc-tu", {})
+        self.post("/api/doc-tu", {})
+        self.assertEqual(self.tram.doc_cac_tu.call_count, 1)
+
+    def test_kiosk_ban_build(self):
+        st, raw = self.goi("/kiosk/?lockerId=4")
+        self.assertEqual((st, raw), (200, b"<html>KIOSK</html>"))
+        st, raw = self.goi("/kiosk/assets/a.js")
+        self.assertEqual((st, raw), (200, b"console.log(1)"))
+        self.assertEqual(self.goi("/kiosk/assets/khong-co.js")[0], 404)
+        st, raw = self.goi("/kiosk/man-nao-do")                   # trang đơn: về index.html
+        self.assertEqual(raw, b"<html>KIOSK</html>")
+        st, raw = self.goi("/kiosk/../../tram_thu.py")
+        self.assertNotIn(b"TramThu", raw)
+        self.assertEqual(self.goi("/khong-co-pi/system/state")[0], 404)
+
+    def test_trang_dung_duong_dan_tuong_doi(self):
+        st, raw = self.goi("/")
+        self.assertEqual(st, 200)
+        self.assertIn(b'href="style.css"', raw)
+        self.assertIn(b'src="app.js"', raw)
+        js = (Path(bang_dieu_khien.WEB) / "app.js").read_text(encoding="utf-8")
+        self.assertNotRegex(js, r"['\"`]/api/")                  # sau Nginx ở /thu-kiosk/ vẫn đúng
 
 
 if __name__ == "__main__":

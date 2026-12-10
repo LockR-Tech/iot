@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Lock.R — Bảng thử kiosk ảo (macOS / Linux). Chạy: ./tests/kiosk-thu/chay-thu-kiosk.sh  — hướng dẫn: README.md cùng thư mục.
+# Lock.R — Bảng thử kiosk ảo (macOS / Linux) — hướng dẫn: README.md cùng thư mục.
+#   ./tests/kiosk-thu/chay-thu-kiosk.sh                 # mở TRẠM THỬ trên VM (link chung, mọi tủ ảo chạy sẵn)
+#   ./tests/kiosk-thu/chay-thu-kiosk.sh cuc-bo [tuỳ chọn]  # chạy bảng thử trên chính máy này
 set -euo pipefail
+LINK="https://api.locker-drone.tech/thu-kiosk/"
+if [ "${1:-}" != "cuc-bo" ]; then
+  echo "Trạm thử kiosk ảo: $LINK"
+  (command -v xdg-open >/dev/null && xdg-open "$LINK" || command -v open >/dev/null && open "$LINK") >/dev/null 2>&1 || true
+  exit 0
+fi
+shift
 cd "$(dirname "$0")/../.."
 BANG="tests/kiosk-thu/bang_dieu_khien.py"
 export PYTHONUTF8=1

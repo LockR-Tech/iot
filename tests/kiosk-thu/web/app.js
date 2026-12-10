@@ -1,5 +1,8 @@
 'use strict';
-// Bảng thử kiosk ảo — giao diện. Hỏi trạng thái mỗi giây (/api/trang-thai), gửi thao tác bằng POST JSON.
+// Bảng thử kiosk ảo — giao diện. Hỏi trạng thái mỗi giây (api/trang-thai), gửi thao tác bằng POST JSON.
+// Đường dẫn TƯƠNG ĐỐI: trang chạy được cả ở http://127.0.0.1:3010/ lẫn sau Nginx ở /thu-kiosk/ trên VM.
+// Trạm thử trên VM (S.tram.che_do === 'vm'): mỗi trình duyệt tự nhớ tủ đang thử (?tu= / localStorage) và gửi kèm
+// `tu` trong mọi yêu cầu; `ai` = mã ngẫu nhiên của trình duyệt, để biết lượt đang chạy có phải của mình không.
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7,6 +10,10 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, (_, x) => (/^\d{4,}$/.test(x) ? `<code>${x}</code>` : `<b>${x}</b>`));
 
 let S = null;            // trạng thái mới nhất từ máy chủ
+let TRAM = false;        // đang dùng trạm thử trên VM (nhiều tủ, nhiều người)
+let TU = new URLSearchParams(location.search).get('tu') || localStorage.getItem('kiosk-thu-tu') || '';
+const AI = localStorage.getItem('kiosk-thu-ai') || Math.random().toString(36).slice(2, 12);
+localStorage.setItem('kiosk-thu-ai', AI);
 let lech = 0;            // giờ máy chủ − giờ trình duyệt (giây)
 let kioskSrc = '';
 let osk = localStorage.getItem('kiosk-thu-osk') === '1';
@@ -43,7 +50,7 @@ function toast(text, kieu = '') {
 }
 
 async function post(path, body = {}) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tu: TU || null, ai: AI, ...body }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.loi) throw new Error(d.loi || 'HTTP ' + r.status);
   return d;
@@ -67,8 +74,10 @@ let hoiHen = null;
 async function hoi() {
   clearTimeout(hoiHen);
   try {
-    const r = await fetch('/api/trang-thai', { cache: 'no-store' });
+    const r = await fetch('api/trang-thai' + (TU ? '?tu=' + encodeURIComponent(TU) : ''), { cache: 'no-store' });
     S = await r.json();
+    TRAM = !!(S.tram && S.tram.che_do === 'vm');
+    if (!TRAM) TU = S.cau_hinh.locker_id == null ? '' : String(S.cau_hinh.locker_id);
     lech = S.bay_gio - Date.now() / 1000;
     ve();
   } catch {
@@ -94,7 +103,7 @@ function ve() {
   } else if (A.che_do === 'tu-ao') {
     const tt = !A.chay ? 'đã dừng' : A.gan ? 'Hoạt động' : A.gan === false ? 'chưa gán' : A.noi ? 'đang kiểm…' : 'đang nối…';
     chip.innerHTML = `<i class="dot ${!A.chay || A.gan === false ? 'off' : A.gan ? 'on' : 'wait'}"></i>Tủ ảo ${tt}`;
-    chip.title = `Phần mềm bộ điều khiển thật (main.py) đang chạy trên máy này, chỉ khoá và cảm biến cửa là giả. MAC ảo ${A.mac || '—'}.`;
+    chip.title = `Phần mềm bộ điều khiển thật (main.py) đang chạy trên ${TRAM ? 'trạm thử (máy chủ)' : 'máy này'}, chỉ khoá và cảm biến cửa là giả. MAC ${A.mac || '—'}.`;
   } else if (A.che_do === 'ban') {
     chip.innerHTML = '<i class="dot off"></i>Tủ đang bận';
     chip.title = S.ly_do_ban || '';
@@ -102,7 +111,8 @@ function ve() {
     chip.innerHTML = '<i class="dot wait"></i>Đang chuẩn bị…';
   }
   const k = S.kiosk || {};
-  $('#chipKiosk').innerHTML = `<i class="dot ${k.chay ? 'on' : k.dang_bat ? 'wait' : 'off'}"></i>Kiosk ${k.chay ? 'đang chạy' : k.dang_bat ? 'đang bật…' : 'chưa chạy'}`;
+  $('#chipKiosk').innerHTML = `<i class="dot ${k.chay ? 'on' : k.dang_bat ? 'wait' : 'off'}"></i>Kiosk ${k.chay ? (TRAM ? 'sẵn sàng' : 'đang chạy') : k.dang_bat ? 'đang bật…' : 'chưa chạy'}`;
+  document.body.classList.toggle('tram', TRAM);
 
   veChonTu(tu);
   veBanner();
@@ -123,8 +133,10 @@ function veChonTu() {
   if (khoa === tuDaVe || document.activeElement === sel) return;
   tuDaVe = khoa;
   const ds = S.tu || [];
+  const TT = { 'hoat-dong': '', 'chua-gan': ' — chưa gán bộ điều khiển', 'ban': ' — đang bận', 'dang-bat': ' — đang khởi động', 'tat': ' — chưa chạy' };
   const nhan = (t) => `${t.code || t.id}${t.name ? ' · ' + t.name : ''}`
-    + (t.online && String(t.id) !== String(chon) ? ' — đang có bộ điều khiển trả lời' : '');
+    + (TRAM ? (TT[t.tinh_trang] ?? '') + (t.dang_thu ? ' · có người đang thử' : '')
+      : (t.online && String(t.id) !== String(chon) ? ' — đang có bộ điều khiển trả lời' : ''));
   const nhom = [['Nhận đơn mới', ds.filter((t) => t.nhan_don)], ['Không nhận đơn mới (chỉ thử "Nhập mã sai")', ds.filter((t) => !t.nhan_don)]];
   let html = chon == null ? '<option value="" selected>— Chọn tủ ảo để thử —</option>' : '';
   if (!ds.length) html += `<option value="${esc(chon ?? '')}" selected>${chon == null ? 'Đang tải danh sách tủ…' : 'Tủ ' + esc(chon)}</option>`;
@@ -138,7 +150,9 @@ function veBanner() {
   const b = $('#bannerTu');
   let html = '';
   if (S.cau_hinh.locker_id == null) {
-    html = '<b>Chọn tủ ảo để thử ở ô "Tủ" phía trên.</b><span>Mọi tủ trừ tủ thật CAB-TU01. Máy này sẽ chạy bộ điều khiển của tủ đó, với khoá và cảm biến cửa giả.</span>';
+    html = TRAM
+      ? `<b>Chọn tủ ảo để thử ở ô "Tủ" phía trên.</b><span>Mọi tủ trừ tủ thật CAB-TU01 — ${S.tram.hoat_dong || 0}/${S.tram.so_tu || 0} tủ ảo đang "Hoạt động" trên trạm thử. Mỗi tủ chạy đúng phần mềm bộ điều khiển của Pi, chỉ khoá và cảm biến cửa là giả.</span>`
+      : '<b>Chọn tủ ảo để thử ở ô "Tủ" phía trên.</b><span>Mọi tủ trừ tủ thật CAB-TU01. Máy này sẽ chạy bộ điều khiển của tủ đó, với khoá và cảm biến cửa giả.</span>';
   } else if (A.che_do === 'ban' && S.ly_do_ban) {
     html = `<b>⚠ ${esc(S.ly_do_ban)}</b>`;
   } else if (A.che_do === 'tu-ao' && A.chay && A.gan === false) {
@@ -196,14 +210,15 @@ function veKiosk() {
   const spin = ov.querySelector('.spinner');
   if (k.loi && !k.dang_bat) {
     setHTML($('#kioskOverlayText'), `<div>Không bật được kiosk</div><div style="font-weight:400;font-size:12.5px;max-width:520px;white-space:pre-wrap">${esc(k.loi)}</div>
-      <button class="btn btn-sm" data-act="bat-kiosk" style="margin-top:8px">Thử bật lại</button>`);
+      ${TRAM ? '' : '<button class="btn btn-sm" data-act="bat-kiosk" style="margin-top:8px">Thử bật lại</button>'}`);
     spin.hidden = true;
   } else if (S.cau_hinh.locker_id == null) {
     setHTML($('#kioskOverlayText'), 'Chọn tủ ở ô "Tủ" phía trên để bật kiosk của tủ đó.');
     spin.hidden = true;
   } else {
     spin.hidden = false;
-    setHTML($('#kioskOverlayText'), 'Đang bật kiosk…<div style="font-weight:400;font-size:12.5px;margin-top:4px">Lần đầu có thể mất 1–3 phút để cài thư viện.</div>');
+    setHTML($('#kioskOverlayText'), TRAM ? 'Đang tải kiosk…'
+      : 'Đang bật kiosk…<div style="font-weight:400;font-size:12.5px;margin-top:4px">Lần đầu có thể mất 1–3 phút để cài thư viện.</div>');
   }
 }
 
@@ -290,7 +305,7 @@ function veCotPhai(L) {
   if (!L) {
     setHTML(cot, `<div class="card welcome">
       <h3>Bắt đầu thử</h3>
-      <div class="muted">Bảng thử chỉ là phần cứng của tủ: máy này chạy đúng phần mềm bộ điều khiển của Pi, khoá và cảm biến cửa là giả. Đơn, mã, thông báo, phiếu đi qua production như tủ thật — bạn đặt đơn trên app bằng tài khoản đang có.</div>
+      <div class="muted">Bảng thử chỉ là phần cứng của tủ: ${TRAM ? 'trạm thử (máy chủ)' : 'máy này'} chạy đúng phần mềm bộ điều khiển của Pi, khoá và cảm biến cửa là giả. Đơn, mã, thông báo, phiếu đi qua production như tủ thật — bạn đặt đơn trên app bằng tài khoản đang có.</div>
       <ol>
         <li>Chọn <b>tủ</b> ở thanh trên cùng (chờ chip "Tủ ảo Hoạt động").</li>
         <li>Chọn một <b>tình huống</b> ở cột trái, làm phần <b>Chuẩn bị</b> trên app / kiosk rồi bấm <b>▶ Bắt đầu</b>.</li>
@@ -313,6 +328,9 @@ function veCotPhai(L) {
     </div>
   </div>`;
   if (L.giai_doan === 'loi') html += `<div class="err-box" style="margin-bottom:12px">${esc(L.loi)}</div>`;
+  if (TRAM && dangChay && L.chu && L.chu !== AI) {
+    html += '<div class="note run-note">👥 Lượt này do <b>người khác</b> bắt đầu trên cùng tủ — bạn đang xem chung. Chạy tình huống khác sẽ dừng lượt của họ; muốn thử riêng thì chọn tủ khác.</div>';
+  }
   html += (L.luu_y || []).map((c) => `<div class="note run-note">ℹ ${esc(c)}</div>`).join('');
 
   if (L.chuan_bi.length) {
@@ -395,18 +413,18 @@ document.addEventListener('click', async (ev) => {
   if (!el || el.disabled) return;
   const act = el.dataset.act;
   if (act === 'chay') chay(el.dataset.kb, true);
-  else if (act === 'bat-dau') { el.disabled = true; await lam('/api/bat-dau', {}); }
-  else if (act === 'dung') lam('/api/dung', {}, 'Đã dừng tình huống.');
-  else if (act === 'cua') { el.disabled = true; await lam('/api/cua', { viec: el.dataset.viec }); }
+  else if (act === 'bat-dau') { el.disabled = true; await lam('api/bat-dau', {}); }
+  else if (act === 'dung') lam('api/dung', {}, 'Đã dừng tình huống.');
+  else if (act === 'cua') { el.disabled = true; await lam('api/cua', { viec: el.dataset.viec }); }
   else if (act === 'danh-dau') {
     const i = Number(el.dataset.i);
     const daChon = el.classList.contains('on');
-    await lam('/api/danh-dau', { i, dung: daChon ? null : el.dataset.v === '1' });
-  } else if (act === 'bao-dong') lam('/api/cua', { viec: 'bao-dong', so_o: Number(el.dataset.o) });
-  else if (act === 'dong-o') lam('/api/cua', { viec: 'dong-o', so_o: Number(el.dataset.o) });
-  else if (act === 'tim-o-ket') lam('/api/tim-o-ket', {}, 'Đã kiểm tra lại cửa các ô.');
+    await lam('api/danh-dau', { i, dung: daChon ? null : el.dataset.v === '1' });
+  } else if (act === 'bao-dong') lam('api/cua', { viec: 'bao-dong', so_o: Number(el.dataset.o) });
+  else if (act === 'dong-o') lam('api/cua', { viec: 'dong-o', so_o: Number(el.dataset.o) });
+  else if (act === 'tim-o-ket') lam('api/tim-o-ket', {}, 'Đã kiểm tra lại cửa các ô.');
   else if (act === 'an-banner') { anBanner = true; $('#bannerOKet').hidden = true; }
-  else if (act === 'bat-kiosk') lam('/api/bat-kiosk', {}, 'Đang bật lại kiosk…');
+  else if (act === 'bat-kiosk') lam('api/bat-kiosk', {}, 'Đang bật lại kiosk…');
 });
 
 document.addEventListener('toggle', (ev) => {
@@ -415,6 +433,8 @@ document.addEventListener('toggle', (ev) => {
 
 async function chay(id, laiTuDau = false) {
   const L = S && S.luot;
+  if (TRAM && L && ['chuan-bi', 'san-sang'].includes(L.giai_doan) && L.chu && L.chu !== AI
+    && !confirm('Tủ này đang có NGƯỜI KHÁC thử. Chạy tình huống mới sẽ dừng lượt của họ. Tiếp tục?')) return;
   if (L && L.giai_doan === 'san-sang') {
     const kb = S.kich_ban.find((x) => x.id === L.kb);
     const hoiLai = laiTuDau && L.kb === id
@@ -422,20 +442,28 @@ async function chay(id, laiTuDau = false) {
       : `Đang chạy "${kb ? kb.ten : L.kb}". Dừng và chuyển sang tình huống mới?`;
     if (!confirm(hoiLai)) return;
   }
-  await lam('/api/chay', { id });
+  await lam('api/chay', { id });
 }
 
 $('#chonTu').addEventListener('change', async (e) => {
   const v = e.target.value;
   if (!v) return;
   const L = S && S.luot;
-  if (L && L.giai_doan === 'san-sang' && !confirm('Đổi tủ sẽ dừng tình huống đang chạy. Tiếp tục?')) { tuDaVe = ''; e.target.blur(); hoi(); return; }
+  if (!TRAM && L && L.giai_doan === 'san-sang' && !confirm('Đổi tủ sẽ dừng tình huống đang chạy. Tiếp tục?')) { tuDaVe = ''; e.target.blur(); hoi(); return; }
   e.target.blur();
   tuDaVe = '';
   kioskSrc = '';
-  await lam('/api/chon-tu', { locker_id: Number(v) });
+  if (TRAM) {
+    // Trạm thử: tủ ảo nào cũng đang chạy sẵn — chỉ đổi tủ trình duyệt này xem, không đụng lượt của người khác.
+    TU = v;
+    localStorage.setItem('kiosk-thu-tu', v);
+    history.replaceState(null, '', '?tu=' + encodeURIComponent(v));
+    hoi();
+    return;
+  }
+  await lam('api/chon-tu', { locker_id: Number(v) });
 });
-$('#chonTu').addEventListener('focus', () => { if (!(S && (S.tu || []).length)) post('/api/doc-tu').then(hoi).catch(() => {}); });
+$('#chonTu').addEventListener('focus', () => { if (!(S && (S.tu || []).length)) post('api/doc-tu').then(hoi).catch(() => {}); });
 $('#btnTaiLai').addEventListener('click', () => { kioskSrc = ''; $('#kiosk').src = 'about:blank'; setTimeout(hoi, 50); });
 $('#oskToggle').checked = osk;
 $('#oskToggle').addEventListener('change', (e) => { osk = e.target.checked; localStorage.setItem('kiosk-thu-osk', osk ? '1' : '0'); kioskSrc = ''; hoi(); });
