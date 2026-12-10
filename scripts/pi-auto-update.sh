@@ -34,7 +34,8 @@ man_hinh_chi_xem() {
   h="$(sha256sum "$s" | cut -d' ' -f1)"
   [ "$(cat "$mark" 2>/dev/null)" = "$h" ] && return 0
   log "màn hình chỉ xem: cài / cập nhật theo scripts/pi-vnc-chi-xem.sh"
-  if as_user bash "$s" 2>&1 | sed 's/^/[man-hinh] /'; then
+  # chạy bằng root (không cần sudo của lockr); script tự tạo file trong nhà của $USER_NAME bằng đúng user đó
+  if LOCKR_USER="$USER_NAME" bash "$s" 2>&1 | sed 's/^/[man-hinh] /'; then
     as_user mkdir -p "$cfg"
     echo "$h" | as_user tee "$mark" >/dev/null
     log "màn hình chỉ xem: xong"
