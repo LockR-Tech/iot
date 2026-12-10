@@ -5,7 +5,9 @@
 #   Pi (3 dịch vụ hệ thống, tự chạy lại, không phụ thuộc phiên đăng nhập):
 #     lockr-man-hinh-vnc    wayvnc riêng 127.0.0.1:5901, không mật khẩu, -d/--disable-input (không nhận chuột /
 #                           phím / cảm ứng); đợi desktop (labwc) lên mới chạy, desktop khởi động lại thì nối lại
-#     lockr-man-hinh-web    noVNC + websockify 127.0.0.1:6080 → 5901
+#     lockr-man-hinh-web    noVNC + websockify 127.0.0.1:6080 → 5901; trang noVNC chép sang
+#                           ~/.local/share/lockr-novnc và chèn CSS để chuột của người xem luôn hiện trên màn tủ
+#                           (wayvnc không gửi hình con trỏ ⇒ noVNC gốc đặt cursor: none, chuột biến mất)
 #     lockr-man-hinh-relay  SSH ngược ra máy chủ bằng khoá máy của Pi (/etc/ssh/ssh_host_ed25519_key), user
 #                           tu-man-hinh chỉ được mở 127.0.0.1:16080 trên máy chủ
 #   Máy chủ: Nginx /man-hinh-tu01/ → 127.0.0.1:16080 — scripts/may-chu-man-hinh-tu.sh với dòng KHOA_PI= in ra ở đây.
@@ -38,6 +40,8 @@ CONG_WEB=6080
 CONG_MAY_CHU=16080
 KHOA_MAY=/etc/ssh/ssh_host_ed25519_key
 BIN="$NHA/.local/bin/lockr-vnc-chi-xem"
+BIN_WEB="$NHA/.local/bin/lockr-novnc-chi-xem"
+WEB="$NHA/.local/share/lockr-novnc"
 KHONG_PHAT="$NHA/.config/lockr/khong-phat-man-hinh"
 NOVNC=/usr/share/novnc
 DV=(lockr-man-hinh-vnc lockr-man-hinh-web lockr-man-hinh-relay)
@@ -51,6 +55,7 @@ trang_thai() {
   echo "-- Desktop (labwc): $(pgrep -u "$UID_SO" -x labwc >/dev/null && echo 'đang chạy' || echo 'KHÔNG chạy — Pi chưa vào desktop?')"
   for d in "${DV[@]}"; do echo "-- $d: $(systemctl is-active "$d" 2>/dev/null)"; done
   echo "-- Cổng: VNC $CONG_VNC $(dang_nghe $CONG_VNC && echo 'có' || echo 'KHÔNG') · noVNC $CONG_WEB $(dang_nghe $CONG_WEB && echo 'có' || echo 'KHÔNG')"
+  echo "-- Chuột người xem luôn hiện: $(grep -qs lockr-con-tro "$WEB/vnc.html" && echo 'có' || echo 'KHÔNG (đang phát noVNC gốc)')"
   echo "-- Log đường ra máy chủ:"
   journalctl -u lockr-man-hinh-relay -n 3 --no-pager -o cat 2>/dev/null | sed 's/^/     /'
   echo "-- Log VNC:"
@@ -68,7 +73,8 @@ case "$MODE" in
     $SUDO systemctl disable --now "${DV[@]}" 2>/dev/null
     for d in "${DV[@]}"; do $SUDO rm -f "/etc/systemd/system/$d.service"; done
     $SUDO systemctl daemon-reload
-    la_user rm -f "$BIN"
+    la_user rm -f "$BIN" "$BIN_WEB"
+    la_user rm -rf "$WEB"
     la_user mkdir -p "${KHONG_PHAT%/*}" && la_user touch "$KHONG_PHAT"
     echo "-- Tự cập nhật sẽ không bật lại (xoá $KHONG_PHAT hoặc chạy script không tham số để bật lại)"
     trang_thai
@@ -123,6 +129,29 @@ exec wayvnc -C "$CONF" -d "${EXTRA[@]}" 127.0.0.1 5901
 EOF
     la_user chmod 755 "$BIN"
 
+    # noVNC chỉ xem — mỗi lần chạy chép lại trang từ gói novnc (gói lên bản mới vẫn khớp) rồi chèn CSS con trỏ
+    la_user tee "$BIN_WEB" >/dev/null <<'EOF'
+#!/bin/bash
+# Lock.R: noVNC chỉ xem cho link màn hình tủ, 127.0.0.1:6080 → VNC 127.0.0.1:5901.
+# Chạy bởi lockr-man-hinh-web.service (cài bởi iot/scripts/pi-vnc-chi-xem.sh). wayvnc không gửi hình con trỏ nên
+# noVNC gốc đặt cursor: none trên màn tủ — chuột của người xem biến mất khi rê lên. Chép /usr/share/novnc sang
+# ~/.local/share/lockr-novnc và chèn CSS giữ con trỏ thường. Chèn không được ⇒ phát bản gốc, vẫn xem được.
+NOVNC=/usr/share/novnc
+WEB="$HOME/.local/share/lockr-novnc"
+CSS='<style id="lockr-con-tro">#noVNC_container canvas{cursor:default!important}</style>'
+PHAT="$NOVNC"
+rm -rf "$WEB.moi"
+if mkdir -p "${WEB%/*}" && cp -rL "$NOVNC" "$WEB.moi" \
+   && sed -i "s|</head>|$CSS</head>|" "$WEB.moi/vnc.html" && grep -q lockr-con-tro "$WEB.moi/vnc.html"; then
+  rm -rf "$WEB" && mv "$WEB.moi" "$WEB" && PHAT="$WEB"
+else
+  echo "không chèn được CSS con trỏ — phát noVNC gốc"
+  rm -rf "$WEB.moi"
+fi
+exec websockify --web "$PHAT" 127.0.0.1:6080 127.0.0.1:5901
+EOF
+    la_user chmod 755 "$BIN_WEB"
+
     $SUDO tee /etc/systemd/system/lockr-man-hinh-vnc.service >/dev/null <<EOF
 [Unit]
 Description=Lock.R: VNC chỉ xem màn hình kiosk (127.0.0.1:$CONG_VNC, --disable-input)
@@ -148,7 +177,8 @@ StartLimitIntervalSec=0
 
 [Service]
 User=$U
-ExecStart=$(command -v websockify) --web $NOVNC 127.0.0.1:$CONG_WEB 127.0.0.1:$CONG_VNC
+Environment=HOME=$NHA
+ExecStart=$BIN_WEB
 Restart=always
 RestartSec=5
 
