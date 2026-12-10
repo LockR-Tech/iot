@@ -27,6 +27,15 @@ def _exit_process(code: int):
     os._exit(code)
 
 
+def _from_this_controller(payload: dict) -> dict:
+    """Kèm MAC của Pi vào tin gửi lên `cabinet/{id}/…` (kết quả lệnh, trạng thái cửa).
+
+    Backend chỉ nhận các tin này từ bộ điều khiển admin đã gán cho tủ (khớp MAC), để máy giả lập chạy
+    nhầm trên cùng broker không trả lời hay báo cửa thay tủ (mqtt-contract § 4)."""
+    payload["macAddress"] = settings.MAC_ADDRESS
+    return payload
+
+
 class LockerService:
     """
     Điều phối lệnh MQTT ↔ phần cứng theo hợp đồng ADR-0008
@@ -276,6 +285,7 @@ class LockerService:
                    "timestamp": datetime.now(timezone.utc).isoformat()}
         if extra:
             payload.update(extra)
+        _from_this_controller(payload)
         self.mqtt.publish(f"cabinet/{cab['id']}/command/{action}/result", json.dumps(payload), qos=1)
 
     def _lid_by_axis(self, data: dict):
@@ -469,6 +479,7 @@ class LockerService:
         }
         if extra:
             payload.update(extra)
+        _from_this_controller(payload)
         self.mqtt.publish(f"cabinet/{cab['id']}/command/{action}/result", json.dumps(payload), qos=1)
         return payload
 
@@ -530,8 +541,8 @@ class LockerService:
                 self._publish_result(cab, action, command_id, slot_index, box_id, "ACCEPTED", "MOVING", None,
                                      f"Tủ đã nhận lệnh {verb} này, nắp đang chạy", {"duplicate": True})
             else:
-                cached = dict(seen["payload"], duplicate=True,
-                              timestamp=datetime.now(timezone.utc).isoformat())
+                cached = _from_this_controller(dict(seen["payload"], duplicate=True,
+                                                    timestamp=datetime.now(timezone.utc).isoformat()))
                 self.mqtt.publish(f"cabinet/{cabinet_id}/command/{action}/result", json.dumps(cached), qos=1)
             return
 
@@ -632,7 +643,8 @@ class LockerService:
             logger.warning(f"OPEN duplicate: locker={cabinet_id}, slot={slot_index}, cmdId={command_id} "
                            f"— không kích relay lần hai")
             if seen["payload"] is not None:
-                cached = dict(seen["payload"], duplicate=True, timestamp=datetime.now(timezone.utc).isoformat())
+                cached = _from_this_controller(
+                    dict(seen["payload"], duplicate=True, timestamp=datetime.now(timezone.utc).isoformat()))
                 self.mqtt.publish(f"cabinet/{cabinet_id}/command/open/result", json.dumps(cached), qos=1)
             else:
                 # Lần đầu bị cắt ngang (tiến trình dừng hoặc lỗi) trước khi có kết quả: ô có thể đã mở.
@@ -726,15 +738,15 @@ class LockerService:
         action = data.get("action")
         if action is not None and action != CommandAction.RESTART.value:
             logger.error(f"RESTART {command_id}: action không hợp lệ ({action}) — không khởi động lại")
-            self.mqtt.publish(topic, json.dumps({
+            self.mqtt.publish(topic, json.dumps(_from_this_controller({
                 "commandId": command_id,
                 "status": "FAILED",
                 "errorMessage": f"Lệnh restart có action không hợp lệ: {action}",
-            }), qos=1)
+            })), qos=1)
             return
 
         logger.warning(f"🔄 RESTART REQUEST: locker={cab['id']}, cmdId={command_id}")
-        accepted = json.dumps({"commandId": command_id, "status": "ACCEPTED"})
+        accepted = json.dumps(_from_this_controller({"commandId": command_id, "status": "ACCEPTED"}))
         if not self.mqtt.publish_and_wait(topic, accepted, qos=1, timeout=RESTART_RESULT_TIMEOUT):
             logger.error(f"RESTART {command_id}: broker chưa xác nhận kết quả — vẫn khởi động lại")
 
@@ -779,6 +791,7 @@ class LockerService:
         }
         if box_id is not None:
             status_payload["boxId"] = box_id
+        _from_this_controller(status_payload)
         self.mqtt.publish(f"cabinet/{cabinet_id}/locker/{slot_index}/status", json.dumps(status_payload), qos=1)
 
         if self.heartbeat:

@@ -28,6 +28,7 @@ KHOA_MOC = "app.iot.door-left-open-alert-seconds"
 TRE_PHIEU_GIAY = 60      # phiếu thường có trong khoảng mốc → mốc + 1 phút (đo thật: ~mốc + 40 giây)
 GIU_LUOT_PHUT = 30       # thôi theo dõi một lượt sau 30 phút
 CHO_TIM_O_KET_GIAY = 3   # chờ tủ ảo báo trạng thái cửa lên máy chủ rồi mới tìm ô kẹt "cửa mở"
+CHO_LECH_GIAY = 15       # cửa giữ mở lâu hơn chừng này mà máy chủ vẫn ghi "đóng" ⇒ có nguồn khác báo cửa cho tủ
 
 TEN_O = {
     "AVAILABLE": "Trống", "RESERVED": "Đã giữ chỗ", "OCCUPIED": "Đang dùng", "PENDING_CHECK": "Chờ KTV kiểm tra",
@@ -82,11 +83,20 @@ def loc_ds_tu(ds) -> list[dict]:
 
 
 def mo_ta_cua(kb: KichBan) -> str:
+    viec = kb.viec_giu or "mở ô"
     if kb.cua == "giu":
-        return "ô mở tới sẽ được GIỮ MỞ tới khi bạn bấm Đóng cửa (khách quên đóng)"
+        return f"lần {viec} tới sẽ được GIỮ MỞ tới khi bạn bấm Đóng cửa (khách quên đóng)"
     if kb.cua == "dong-sau":
-        return f"ô mở tới sẽ được giữ mở {kb.dong_sau} giây rồi tự đóng (khách quên rồi quay lại đóng)"
+        return f"lần {viec} tới sẽ được giữ mở {kb.dong_sau} giây rồi tự đóng (khách quên rồi quay lại đóng)"
     return f"cửa tự đóng khoảng {TU_DONG_SAU_GIAY} giây sau khi mở (khách đóng cửa ngay)"
+
+
+def mo_ta_sau(kb: KichBan) -> str:
+    """Cửa các lần mở sau lần của tình huống."""
+    if kb.giu_o:
+        return (f"Lần {kb.viec_giu} tiếp theo lại được giữ mở (vòng mới); mở ô vì việc khác thì cửa tự đóng sau khoảng "
+                f"{TU_DONG_SAU_GIAY} giây.")
+    return f"Các lần mở sau: cửa tự đóng sau khoảng {TU_DONG_SAU_GIAY} giây như khách bình thường."
 
 
 class Nhin:
@@ -157,6 +167,11 @@ class Luot:
         self.o_ly_do = ""
         self.tung_cho_kiem = False      # ô từng ở "Chờ KTV kiểm tra" trong lượt này (= có phiếu cửa quên đóng)
         self.bao_o_drone = False        # đã báo "ô drone không có phiếu cửa quên đóng" cho lượt này
+        self.bao_lech = False           # đã báo "máy chủ ghi cửa đóng trong khi tủ ảo giữ mở" cho vòng này
+        self.vong = 0                   # tình huống giữ cửa: mỗi lần mở khớp `giu_o` là một vòng
+        self.giu_mo_luc: float | None = None  # lúc mở của lần giữ cửa đang theo dõi
+        self.mo_tu: float | None = None  # tính tin cửa từ lúc này (vòng giữ cửa); None ⇒ từ lúc bắt đầu
+        self.han = time.time() + GIU_LUOT_PHUT * 60
         self.co_o_nao_mo = False
         self.ma_sai = "".join(random.choice("0123456789") for _ in range(6))
         self.luu_y: list[str] = []
@@ -168,6 +183,10 @@ class Luot:
     @property
     def slot(self) -> int | None:
         return None if self.so_o is None else self.so_o - 1
+
+    @property
+    def tu_luc(self) -> float | None:
+        return self.mo_tu if self.mo_tu is not None else self.san_sang_luc
 
 
 class PhienThu:
@@ -189,6 +208,7 @@ class PhienThu:
         self.ly_do_ban = ""                # tủ đang chọn không chạy được tủ ảo vì sao
         self.dang_doi_tu = False
         self._kiem_gan_lan = 0
+        self._o_tu: dict[int, str] = {}    # số ô → trạng thái ô trên máy chủ, đọc mỗi 2 giây khi có lượt (chọn lần mở cần giữ)
         loi = kiem_hop_le()
         if loi:
             self.ghi("Khai báo tình huống lỗi: " + "; ".join(loi), "loi")
@@ -225,6 +245,7 @@ class PhienThu:
             self.dang_doi_tu = True
             self.ly_do_ban = ""
             self.o_ket = []
+            self._o_tu = {}
         threading.Thread(target=self._chon_tu_nen, args=(so,), daemon=True, name="doi-tu").start()
         return f"Đang chuyển sang tủ {ma or so}…"
 
@@ -428,10 +449,72 @@ class PhienThu:
         luot.chuan_bi_xong = True
         if luot.dang_dung.is_set():
             return
+        if luot.kb.giu_o:            # hẹn giữ cửa chọn lần mở theo trạng thái ô: đọc tủ trước khi hẹn
+            self._o_tu = {}
+            try:
+                self._doc_o(luot)
+            except ApiError:
+                pass
         if not luot.kb.chuan_bi:
             self._bat_dau_theo_doi(luot)
+        elif luot.kb.giu_o:
+            # Giữ đúng lần mở của tình huống ngay từ lúc chuẩn bị: mở ô vì việc khác (bỏ hàng) vẫn tự đóng; quên bấm
+            # Bắt đầu mà đã mở ô cần giữ thì tự bắt đầu.
+            self._hen_giu(luot)
+            self.ghi(f"Làm phần Chuẩn bị (cửa tự đóng như thường) rồi bấm ▶ Bắt đầu — quên bấm thì lần "
+                     f"{luot.kb.viec_giu} tới cũng tự bắt đầu.")
+            threading.Thread(target=self._cho_chuan_bi, args=(luot,), daemon=True,
+                             name=f"chuan-bi-{luot.id}").start()
         else:
             self.ghi("Làm phần Chuẩn bị (cửa tự đóng như thường) rồi bấm ▶ Bắt đầu.")
+
+    def _cho_chuan_bi(self, luot: Luot):
+        while luot.giai_doan == "chuan-bi" and not luot.dang_dung.is_set():
+            try:
+                self._mot_vong_chuan_bi(luot)
+            except ApiError:
+                pass
+            except Exception:
+                self.ghi("Lỗi theo dõi lúc chuẩn bị:\n" + traceback.format_exc(), "loi")
+            luot.dang_dung.wait(2)
+
+    def _mot_vong_chuan_bi(self, luot: Luot):
+        """Đọc trạng thái ô cho hẹn giữ; ô cần giữ đã mở (người thử quên bấm Bắt đầu) ⇒ tự bắt đầu."""
+        giu = self.cua.thong_tin_giu()
+        if giu and giu.get("mo_luc") and giu["mo_luc"] >= luot.bat_dau and luot.giai_doan == "chuan-bi":
+            self.ghi(f"Ô #{giu['so_o']} mở để {luot.kb.viec_giu} khi chưa bấm Bắt đầu — tự bắt đầu tình huống.")
+            self._bat_dau_theo_doi(luot)
+            return
+        self._doc_o(luot)
+
+    def _doc_o(self, luot: Luot) -> dict:
+        so_do = self.api.so_do_tu(luot.locker_id) or {}
+        o_tu = {c.get("boxNumber"): c.get("status") for c in so_do.get("cells") or [] if c.get("boxNumber")}
+        if o_tu:
+            self._o_tu = o_tu
+        return so_do
+
+    def _chi_o(self, luot: Luot):
+        """Hàm cho hẹn giữ cửa: chỉ nhận lần mở ô đang ở trạng thái `giu_o` của tình huống (đọc trước lúc mở)."""
+        giu_o = luot.kb.giu_o
+
+        def nhan(slot: int) -> bool:
+            if luot is not self.luot or luot.dang_dung.is_set():
+                return False
+            if not self._o_tu:   # chưa đọc được tủ: như trước, giữ ô mở đầu tiên sau khi bắt đầu
+                return luot.giai_doan == "san-sang"
+            return self._o_tu.get(slot + 1) in giu_o
+
+        return nhan
+
+    def _hen_giu(self, luot: Luot):
+        kb = luot.kb
+        chi_o = self._chi_o(luot) if kb.giu_o else None
+        if kb.cua == "giu":
+            self.cua.hen_giu(chi_o=chi_o)
+        elif kb.cua == "dong-sau":
+            self.cua.hen_giu(dong_sau=kb.dong_sau, ly_do=f"Đủ {kb.dong_sau} giây — khách quay lại đóng cửa.",
+                             chi_o=chi_o)
 
     def bat_dau(self) -> str:
         """Người thử đã làm xong phần chuẩn bị: từ giờ ô mở tới là ô của tình huống."""
@@ -445,15 +528,16 @@ class PhienThu:
 
     def _bat_dau_theo_doi(self, luot: Luot):
         kb = luot.kb
-        if kb.cua == "giu":
-            self.cua.hen_giu()
-        elif kb.cua == "dong-sau":
-            self.cua.hen_giu(dong_sau=kb.dong_sau, ly_do=f"Đủ {kb.dong_sau} giây — khách quay lại đóng cửa.")
-        else:
-            self.cua.huy_hen()
         with self._lock:
+            if luot.giai_doan != "chuan-bi":   # Bắt đầu và tự bắt đầu cùng lúc: chỉ một lần
+                return
             luot.san_sang_luc = time.time()
+            luot.han = time.time() + GIU_LUOT_PHUT * 60
             luot.giai_doan = "san-sang"
+        if kb.cua == "tu-dong":
+            self.cua.huy_hen()
+        elif not self.cua.dang_giu():          # đang giữ = lần mở cần giữ đã tới lúc chuẩn bị: giữ nguyên
+            self._hen_giu(luot)
         self._moc_thoi_gian(luot, "Bắt đầu: " + mo_ta_cua(kb) + ".", "moc")
         threading.Thread(target=self._theo_doi, args=(luot,), daemon=True, name=f"theo-doi-{luot.id}").start()
 
@@ -477,8 +561,7 @@ class PhienThu:
     # ------------------------------------------------------------------ theo dõi
     def _theo_doi(self, luot: Luot):
         vong = 0
-        han = time.time() + GIU_LUOT_PHUT * 60
-        while not luot.dang_dung.is_set() and time.time() < han:
+        while not luot.dang_dung.is_set() and time.time() < luot.han:
             try:
                 self._mot_vong(luot)
             except ApiError as e:
@@ -493,14 +576,16 @@ class PhienThu:
             self._dung_luot(luot, "Hết giờ theo dõi")
 
     def _mot_vong(self, luot: Luot):
-        if luot.so_o is None:
+        if luot.kb.giu_o:
+            self._theo_giu(luot)
+        elif luot.so_o is None:
             lan = self.cua.lan_mo_dau(luot.san_sang_luc)
             if lan is not None:
                 luot.so_o = lan[0] + 1
                 self._moc_thoi_gian(luot, f"Ô #{luot.so_o} mở — tình huống theo dõi ô này.")
         luot.co_o_nao_mo = self.cua.co_o_nao_mo(luot.san_sang_luc)
+        so_do = self._doc_o(luot)   # mỗi vòng: trạng thái ô cho hẹn giữ cửa + ô của tình huống
         if luot.so_o is not None:
-            so_do = self.api.so_do_tu(luot.locker_id)
             o = next((c for c in so_do.get("cells") or [] if c.get("boxNumber") == luot.so_o), None)
             if o:
                 self._bao_neu_o_drone(luot, o)
@@ -511,8 +596,55 @@ class PhienThu:
                     luot.o, luot.o_ly_do = st, ly_do
                 if st == "PENDING_CHECK":
                     luot.tung_cho_kiem = True
+                self._bao_neu_may_chu_ghi_dong(luot, o)
         self._cap_nhat_cua(luot)
         self._cham(luot)
+
+    def _theo_giu(self, luot: Luot):
+        """Tình huống giữ cửa: lần mở khớp `giu_o` vừa được giữ ⇒ ô của vòng (vòng mới nếu đã có vòng trước); cửa vòng
+        trước đã đóng ⇒ hẹn giữ lại lần mở khớp tiếp theo."""
+        giu = self.cua.thong_tin_giu()
+        if giu and giu.get("mo_luc") and giu["mo_luc"] >= luot.bat_dau and giu["mo_luc"] != luot.giu_mo_luc:
+            self._vong_moi(luot, giu["so_o"], giu["mo_luc"])
+        elif giu is None and luot.giu_mo_luc is not None and self.cua.co_hen() is None and self.cua.tu_ao_chay:
+            self._hen_giu(luot)
+            self.ghi(f"Lần {luot.kb.viec_giu} tiếp theo sẽ lại được giữ mở (vòng mới).")
+
+    def _vong_moi(self, luot: Luot, so_o: int, mo_luc: float):
+        with self._lock:
+            vong_sau = luot.giu_mo_luc is not None
+            luot.vong += 1
+            luot.so_o, luot.giu_mo_luc, luot.mo_tu = so_o, mo_luc, mo_luc - 0.001
+            luot.han = time.time() + GIU_LUOT_PHUT * 60
+            if vong_sau:
+                luot.o, luot.o_ly_do = None, ""
+                luot.tung_cho_kiem = luot.bao_o_drone = luot.bao_lech = False
+                luot._cua_cu = None
+                luot.kiem = [{"kq": None, "luc": None} for _ in luot.kb.mong_doi]
+        dau = f"Vòng {luot.vong}: ô" if vong_sau else "Ô"
+        self._moc_thoi_gian(luot, f"{dau} #{so_o} mở để {luot.kb.viec_giu} — bảng thử giữ cửa MỞ, tình huống theo "
+                                  "dõi ô này" + (" (kết quả chấm lại từ đầu)." if vong_sau else "."))
+
+    def _bao_neu_may_chu_ghi_dong(self, luot: Luot, o: dict):
+        """Tủ ảo giữ cửa mở mà máy chủ vẫn ghi "đóng" ⇒ có nguồn khác gửi tin cửa cho tủ này: kiosk sẽ báo đã đóng
+        và không có phiếu. Báo một lần mỗi vòng."""
+        if luot.bao_lech or luot.slot is None or not self.cua.giu_o(luot.slot):
+            return
+        if "doorOpen" not in o and "hwState" not in o:
+            return
+        giu = self.cua.thong_tin_giu() or {}
+        if not giu.get("mo_luc") or time.time() - giu["mo_luc"] < CHO_LECH_GIAY:
+            return
+        if o.get("doorOpen") or str(o.get("hwState") or "").upper() == "OPEN":
+            return
+        luot.bao_lech = True
+        msg = (f"Máy chủ ghi cửa ô #{luot.so_o} ĐÓNG trong khi tủ ảo vẫn giữ MỞ: có nguồn khác (VD một máy chạy bộ giả "
+               "lập tủ) gửi tin \"cửa đóng\" cho tủ này nên kiosk báo đã đóng và sẽ không có phiếu. Tắt nguồn đó rồi "
+               "chạy lại tình huống.")
+        with self._lock:
+            luot.luu_y.append(msg)
+            luot.dong_thoi_gian.append({"luc": time.time(), "text": msg, "loai": "su-kien"})
+        self.ghi(msg, "canh-bao")
 
     def _bao_neu_o_drone(self, luot: Luot, o: dict):
         """Máy chủ không mở phiếu "Cửa ô quên đóng" cho ô drone (nắp ô drone do luồng drone tự đóng mở) ⇒ lượt
@@ -529,9 +661,9 @@ class PhienThu:
         self.ghi(msg, "canh-bao")
 
     def _cap_nhat_cua(self, luot: Luot):
-        if luot.slot is None or luot.san_sang_luc is None:
+        if luot.slot is None or luot.tu_luc is None:
             return
-        mo, _dong, dang_mo = tinh_mo_dong(self.cua.su_kien(luot.slot, luot.san_sang_luc), self.cua.giu_o(luot.slot))
+        mo, _dong, dang_mo = tinh_mo_dong(self.cua.su_kien(luot.slot, luot.tu_luc), self.cua.giu_o(luot.slot))
         cu = luot._cua_cu
         moi = (mo is not None, dang_mo)
         if moi != cu:
@@ -545,9 +677,8 @@ class PhienThu:
     def nhin(self, luot: Luot) -> Nhin:
         mo = dong = None
         dang_mo = False
-        if luot.slot is not None and luot.san_sang_luc is not None:
-            mo, dong, dang_mo = tinh_mo_dong(self.cua.su_kien(luot.slot, luot.san_sang_luc),
-                                             self.cua.giu_o(luot.slot))
+        if luot.slot is not None and luot.tu_luc is not None:
+            mo, dong, dang_mo = tinh_mo_dong(self.cua.su_kien(luot.slot, luot.tu_luc), self.cua.giu_o(luot.slot))
         return Nhin(o=luot.o, cua_mo=dang_mo, mo_luc=mo, dong_luc=dong, tung_cho_kiem=luot.tung_cho_kiem,
                     co_o_nao_mo=luot.co_o_nao_mo, san_sang_luc=luot.san_sang_luc, moc=luot.moc)
 
@@ -659,10 +790,11 @@ class PhienThu:
             "id": luot.id, "kb": kb.id, "chu": luot.chu, "giai_doan": luot.giai_doan, "loi": luot.loi,
             "chuan_bi_xong": luot.chuan_bi_xong, "bat_dau": luot.bat_dau, "san_sang_luc": luot.san_sang_luc,
             "locker_code": luot.locker_code, "so_o": luot.so_o, "moc": luot.moc, "ktv_ten": luot.ktv_ten,
+            "vong": luot.vong, "tu_bat_dau": bool(kb.giu_o and kb.chuan_bi),
             "o": luot.o, "ten_o": TEN_O.get(luot.o, luot.o or "—"), "o_ly_do": luot.o_ly_do,
             "cua": {
                 "mo": r.cua_mo, "mo_luc": r.mo_luc, "dong_luc": r.dong_luc, "che_do": kb.cua, "dong_sau": kb.dong_sau,
-                "mo_ta": mo_ta_cua(kb),
+                "mo_ta": mo_ta_cua(kb), "sau": mo_ta_sau(kb),
                 "phieu_den": (r.mo_luc + luot.moc + TRE_PHIEU_GIAY) if r.mo_luc else None,
             },
             "luu_y": list(luot.luu_y),

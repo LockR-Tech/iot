@@ -344,10 +344,13 @@ class CuaO:
             self._su_kien.append({"slot": slot, "hw": "OPEN" if loai == "mo" else "CLOSED", "luc": now,
                                   "nguon": ev.get("nguon") or ""})
             del self._su_kien[:-300]
-            giu, hen = self._giu, None
+            giu, hen, bo_qua = self._giu, None, False
             giu_o_nay = bool(giu and not giu["da_tha"] and giu["slot"] == slot)
             if loai == "mo" and self._hen is not None and not giu_o_nay:
-                hen, self._hen = self._hen, None
+                if self._hen_nhan(slot):
+                    hen, self._hen = self._hen, None
+                else:
+                    bo_qua = True
         if loai == "dong":
             ai = {"tu-dong": "khách đóng", "nguoi-thu": "bấm Đóng cửa", "thu-o": "thử ô"}.get(ev.get("nguon"), "")
             self._log(f"Tủ ảo: cửa ô #{slot + 1} ĐÓNG{' (' + ai + ')' if ai else ''}.")
@@ -355,6 +358,8 @@ class CuaO:
         nguon = {"lenh-mo": "lệnh mở từ máy chủ", "bluetooth": "Bluetooth", "thu-o": "thử ô",
                  "bang-ky-thuat": "bảng kỹ thuật"}.get(ev.get("nguon"), ev.get("nguon") or "")
         self._log(f"Tủ ảo: cửa ô #{slot + 1} MỞ ({nguon}).")
+        if bo_qua:
+            self._log(f"Ô #{slot + 1} mở cho việc khác — cửa tự đóng như thường, vẫn chờ lần mở cần giữ.")
         if giu_o_nay and giu["mo_luc"] is None:
             giu["mo_luc"] = now
             self._log(f"Giữ cửa ô #{slot + 1} MỞ (khách quên đóng).")
@@ -408,11 +413,23 @@ class CuaO:
                   "canh-bao")
 
     # ---------- giữ / thả / đóng cửa ----------
-    def hen_giu(self, dong_sau: float | None = None, ly_do: str | None = None):
-        """Ô nào mở TIẾP THEO thì giữ cửa ô đó mở (khách quên đóng); `dong_sau` giây sau khi mở thì tự đóng."""
+    def hen_giu(self, dong_sau: float | None = None, ly_do: str | None = None, chi_o=None):
+        """Ô nào mở TIẾP THEO thì giữ cửa ô đó mở (khách quên đóng); `dong_sau` giây sau khi mở thì tự đóng.
+
+        `chi_o(slot) -> bool`: chỉ giữ lần mở mà hàm này nhận (VD chỉ lần mở ô đang có đồ = lấy hàng); lần mở khác tự
+        đóng như thường và hẹn vẫn còn."""
         self.tha(dong=False)
         with self._lock:
-            self._hen = {"dong_sau": dong_sau, "ly_do": ly_do, "luc": time.time()}
+            self._hen = {"dong_sau": dong_sau, "ly_do": ly_do, "luc": time.time(), "chi_o": chi_o}
+
+    def _hen_nhan(self, slot: int) -> bool:
+        chi_o = (self._hen or {}).get("chi_o")
+        if chi_o is None:
+            return True
+        try:
+            return bool(chi_o(slot))
+        except Exception:
+            return True
 
     def huy_hen(self):
         with self._lock:

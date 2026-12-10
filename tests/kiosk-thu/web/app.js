@@ -245,12 +245,14 @@ function veCua(L) {
   const el = $('#cuaNoiDung');
   const A = S.tu_ao || {};
   const theoDoi = L && L.giai_doan === 'san-sang';
-  $('#cuaTieuDe').textContent = theoDoi && L.so_o ? `Cửa ô #${L.so_o}` : 'Cửa ô';
+  $('#cuaTieuDe').textContent = theoDoi && L.so_o ? `Cửa ô #${L.so_o}${L.vong > 1 ? ` · vòng ${L.vong}` : ''}` : 'Cửa ô';
   if (!(theoDoi && L.so_o)) {
     // Chưa có ô của tình huống: cho biết lần mở tới cửa sẽ thế nào, và cho bật / tắt "giữ mở" khi dùng tự do.
     let dong;
     if (theoDoi) {
       dong = `<p class="door-mode">Chờ ô mở trên kiosk — <b>${esc(L.cua.mo_ta)}</b>.</p>`;
+    } else if (L && L.giai_doan === 'chuan-bi' && L.tu_bat_dau && A.hen_giu) {
+      dong = `<p class="door-mode">Đang chuẩn bị: mở ô vì việc khác thì cửa tự đóng; <b>${esc(L.cua.mo_ta)}</b> và tình huống tự bắt đầu.</p>`;
     } else if (A.giu) {
       dong = `<p class="door-mode">Đang <b>giữ cửa ô #${A.giu.so_o} mở</b> (khách quên đóng).</p>
         <div class="door-actions"><button class="btn btn-danger" data-act="cua" data-viec="dong">${IC_DONG} Đóng cửa ô #${A.giu.so_o}</button></div>`;
@@ -276,7 +278,7 @@ function veCua(L) {
     cheDo = giu.dong_sau ? `Bảng thử đang <b>giữ cửa mở</b> — tự đóng sau <b data-t="con" data-v="${giu.mo_luc + giu.dong_sau}"></b>.`
       : 'Bảng thử đang <b>giữ cửa mở</b> (khách quên đóng) tới khi bạn bấm <b>Đóng cửa</b>.';
   } else {
-    cheDo = `Các lần mở sau: cửa <b>tự đóng sau khoảng ${A.tu_dong_sau || 6} giây</b> như khách bình thường.`;
+    cheDo = esc(c.sau || `Các lần mở sau: cửa tự đóng sau khoảng ${A.tu_dong_sau || 6} giây như khách bình thường.`);
   }
   let thanh = '';
   if (c.mo_luc && c.mo && giu && !giu.dong_sau) {
@@ -339,7 +341,7 @@ function veCotPhai(L) {
       <ol class="steps">${L.chuan_bi.map((b) => `<li>${md(b)}</li>`).join('')}</ol>`;
     if (L.giai_doan === 'chuan-bi') {
       html += `<div class="start-box"><button class="btn btn-primary btn-lg" data-act="bat-dau" ${L.chuan_bi_xong ? '' : 'disabled'}>▶ Bắt đầu</button>
-        <div class="muted">Bấm khi đã làm xong phần chuẩn bị. Từ lúc bấm: ${esc(L.cua.mo_ta)}.</div></div>`;
+        <div class="muted">Bấm khi đã làm xong phần chuẩn bị. Từ lúc bấm: ${esc(L.cua.mo_ta)}.${L.tu_bat_dau ? ' Quên bấm cũng được: lần mở đó tự bắt đầu tình huống.' : ''}</div></div>`;
     }
     html += '</div>';
   }
