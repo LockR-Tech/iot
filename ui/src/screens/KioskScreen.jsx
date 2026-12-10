@@ -385,22 +385,19 @@ function PinNotice({ pin, contact, compact = false }) {
   );
 }
 
-// Đơn gửi hàng (F2-G16): mã trong đơn lúc này là mã BỎ HÀNG một lần của người gửi — khác mã lấy hàng.
-// Xác nhận đã bỏ hàng xong thì mã này hết hiệu lực, server cấp mã lấy hàng mới và chỉ gửi cho người
-// nhận (F2-G14): kiosk không bao giờ hiện mã lấy hàng cho người gửi.
-function SendDropNotice({ pin, receiverEmail, compact = false }) {
+// Đơn gửi hàng (F2-G16): kiosk tự mở ô sau khi trả tiền nên người gửi không cần mã nào — không hiện mã bỏ
+// hàng. Mã lấy hàng chỉ được cấp (và gửi riêng cho người nhận, F2-G14) khi người gửi bấm "Đã bỏ hàng xong":
+// nhắc rõ điều đó, bỏ đi không bấm thì người nhận chưa có mã.
+function SendDropNotice({ receiverEmail, compact = false }) {
   const { t } = useT();
   return (
     <div className={`pin-notice send-drop-notice ${compact ? 'compact' : ''}`}>
-      {pin && (
-        <>
-          <div className="pin-notice-label"><KeyRound size={14} /> {t('send.dropCodeLabel')}</div>
-          <div className="pin-notice-code">{pin}</div>
-        </>
-      )}
       <div className="pin-notice-badge email">
         <Mail size={18} />
-        <span>{t('send.dropCodeNote', { email: <strong>{maskEmail(receiverEmail) || t('send.receiverShort')}</strong> })}</span>
+        <span>{t('send.dropNote', {
+          done: <strong>{t('after.dropDone')}</strong>,
+          email: <strong>{maskEmail(receiverEmail) || t('send.receiverShort')}</strong>,
+        })}</span>
       </div>
     </div>
   );
@@ -1980,7 +1977,7 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
         showSuccess={showSuccess}
         goHome={goHome}
         pinNotice={isSend
-          ? <SendDropNotice pin={orderPin} receiverEmail={sendReceiver?.email} compact />
+          ? <SendDropNotice receiverEmail={sendReceiver?.email} compact />
           : <PinNotice pin={orderPin} contact={pinContact} compact />}
         successExtra={isSend
           ? { orderCode, receiver: maskEmail(sendReceiver?.email) }
@@ -2001,7 +1998,7 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
         <div style={{ maxWidth: 450, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <Msg type="success" text={t('pay.received', { order: orderCode || `#${orderId}` })} />
           {isSend
-            ? <SendDropNotice pin={orderPin} receiverEmail={sendReceiver?.email} />
+            ? <SendDropNotice receiverEmail={sendReceiver?.email} />
             : <PinNotice pin={orderPin} contact={pinContact} />}
           {loading === 'open' ? (
             <p className="polling-status" style={{ justifyContent: 'center', fontSize: 14 }}>

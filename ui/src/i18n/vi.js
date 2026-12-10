@@ -208,9 +208,8 @@ export default {
   'send.notePlaceholder': 'Ví dụ: Hàng dễ vỡ, quần áo...',
   'send.codeNote': 'Sau khi bạn bỏ hàng, Lock.R gửi mã lấy hàng cho người nhận qua email. Bạn không xem được mã này.',
   'send.submit': 'Tạo đơn gửi hàng',
-  'send.dropCodeLabel': 'Mã bỏ hàng (dùng một lần)',
-  'send.dropCodeNote': 'Dùng mã này nếu cần mở lại ô để bỏ hàng. Khi bạn xác nhận đã bỏ hàng, mã hết hiệu lực và Lock.R gửi mã lấy hàng mới cho người nhận qua email {email}.',
-  'send.dropDone': 'Lock.R đã gửi mã lấy hàng cho người nhận qua email {email}. Bạn không cần đưa mã cho ai — theo dõi đơn trong app Lock.R.',
+  'send.dropNote': 'Bỏ hàng vào ô, đóng cửa rồi bấm {done}. Chỉ khi bạn bấm nút này, Lock.R mới gửi mã lấy hàng tới email người nhận {email}.',
+  'send.dropDone': 'Lock.R đang gửi mã lấy hàng tới email người nhận {email}. Người nhận chưa thấy thư thì nhắc họ xem mục Spam / Quảng cáo; bạn gửi lại được trong app Lock.R: mở đơn → "Gửi lại thông tin cho người nhận".',
 
   // ─── Thanh toán ───
   'pay.err.PAYMENT_METHOD_DISABLED': 'Thanh toán chuyển khoản đang tạm tắt. Vui lòng liên hệ hỗ trợ.',

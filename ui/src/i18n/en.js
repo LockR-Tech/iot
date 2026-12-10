@@ -207,9 +207,8 @@ export default {
   'send.notePlaceholder': 'e.g. Fragile, clothes...',
   'send.codeNote': 'After you drop the parcel, Lock.R emails the pickup code to the recipient. You will not see this code.',
   'send.submit': 'Create parcel order',
-  'send.dropCodeLabel': 'Drop-off code (one-time)',
-  'send.dropCodeNote': 'Use this code if you need to reopen the box to drop the parcel. Once you confirm the drop, it stops working and Lock.R emails a new pickup code to the recipient at {email}.',
-  'send.dropDone': 'Lock.R has emailed the pickup code to the recipient at {email}. You do not need to pass on any code — track the order in the Lock.R app.',
+  'send.dropNote': 'Put the parcel in, close the door, then tap {done}. Lock.R emails the pickup code to the recipient at {email} only after you tap it.',
+  'send.dropDone': 'Lock.R is emailing the pickup code to the recipient at {email}. If they cannot find it, ask them to check Spam / Promotions; you can resend it in the Lock.R app: open the order → "Resend details to recipient".',
 
   // ─── Payment ───
   'pay.err.PAYMENT_METHOD_DISABLED': 'Bank transfer is temporarily unavailable. Please contact support.',
