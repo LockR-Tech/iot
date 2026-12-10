@@ -42,6 +42,11 @@ const AUTO_HOME_SEC = 20;
 const DOOR_WAIT_DEFAULT_SEC = 120;
 const DOOR_CLOSED_HOME_SEC = 5;
 const DOOR_BEEP_EVERY_SEC = 4;
+// Màn "Ô đã mở" (bỏ hàng xong chưa / kết thúc hay tiếp tục thuê) chờ khách bấm. Khách bỏ đi không bấm thì màn
+// không được nằm lại cho người sau: không chạm màn hình AFTER_OPEN_IDLE_SEC giây (cửa đã đóng: AUTO_HOME_SEC
+// giây) ⇒ tự về màn chính, như bấm "Để sau" / "tiếp tục thuê" — đơn giữ nguyên. Cửa còn mở thì nhắc đóng cửa
+// như màn hoàn tất và không tự về cho tới mốc báo KTV.
+const AFTER_OPEN_IDLE_SEC = 60;
 
 let doorAudio = null;
 // Bíp hai tiếng ngắn bằng Web Audio (không cần file âm thanh). Tủ không có loa / trình duyệt chặn ⇒ im lặng.
@@ -262,8 +267,8 @@ export default function KioskScreen() {
       {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} activeLockerId={activeLockerId} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
       {screen === 'report' && <ReportScreen goHome={goHome} jwt={jwt} userName={userName} lockerInfo={lockerInfo} activeLockerId={activeLockerId} initialBoxId={reportBoxId} showSuccess={showSuccess} />}
       {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} />}
-      {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} />}
-      {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} />}
+      {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} lockerInfo={lockerInfo} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
+      {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
       {screen === 'success' && <SuccessScreen goHome={finishSession} title={successTitle} msg={successMsg} extra={successExtra} countdown={countdown} doorState={doorState} />}
       <DialogHost />
     </div>
@@ -296,6 +301,10 @@ const openDialog = (opts) => new Promise(resolve => {
 });
 const notify = (message, opts = {}) => openDialog({ message, ...opts });
 const ask = (message, opts = {}) => openDialog({ message, confirm: true, ...opts });
+// Màn tự về trong lúc hộp thoại còn mở (khách bỏ đi giữa chừng) ⇒ đóng hộp thoại như bấm "Huỷ", người sau
+// không bấm hộ được.
+let dialogCloser = null;
+const closeDialog = () => dialogCloser?.(false);
 
 const DIALOG_TONES = {
   info: { Icon: Info, titleKey: 'dialog.info' },
@@ -306,10 +315,18 @@ const DIALOG_TONES = {
 
 function DialogHost() {
   const [dialog, setDialog] = useState(null);
+  const dialogRef = useRef(null);
+  dialogRef.current = dialog;
   const { t } = useT();
   useEffect(() => {
     dialogListener = setDialog;
-    return () => { dialogListener = null; };
+    dialogCloser = (value) => {
+      const open = dialogRef.current;
+      if (!open) return;
+      setDialog(null);
+      open.resolve(value);
+    };
+    return () => { dialogListener = null; dialogCloser = null; };
   }, []);
   if (!dialog) return null;
   const tone = DIALOG_TONES[dialog.tone] ? dialog.tone : 'info';
@@ -1518,7 +1535,7 @@ const payErrorText = (res, fallback) => (PAY_ERROR_KEYS[res?.code] && tStatic(PA
 const SEPAY_POLL_MS = 3000;               // hỏi trạng thái đơn mỗi 3 s
 const SEPAY_WAIT_MS = 10 * 60 * 1000;     // chờ chuyển khoản tối đa 10 phút (bấm "Kiểm tra lại" để chờ tiếp)
 
-function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPrice, selectedBox, showSuccess, activeLockerId, pinContact }) {
+function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPrice, selectedBox, showSuccess, activeLockerId, pinContact, lockerInfo, doorWaitSec, finishSession }) {
   const { t, lang } = useT();
   const [loading, setLoading] = useState('');
   const [msg, setMsg] = useState('');
@@ -1723,7 +1740,10 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
         goHome={goHome}
         pinNotice={<PinNotice pin={orderPin} contact={pinContact} compact />}
         successExtra={{ orderCode, orderPin, pinContact }}
-        dropDoneMessage={t('pay.dropDone')} />
+        dropDoneMessage={t('pay.dropDone')}
+        lockerInfo={lockerInfo}
+        doorWaitSec={doorWaitSec}
+        onIdle={finishSession} />
     );
   }
 
@@ -1870,10 +1890,92 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
 // Backend trả `nextStep` khi mở ô: CONFIRM_DROP (vừa mở để bỏ hàng — hỏi đã bỏ xong chưa),
 // RENTAL_ACCESS (ô đang thuê — dùng tiếp hay kết thúc thuê). Hai thao tác này chỉ dùng mã,
 // backend chấp nhận vì ô của đơn vừa được mở thành công.
-function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess, goHome, dropDoneMessage, pinNotice, successExtra }) {
+// Theo dõi màn "Ô đã mở": cửa ô (theo sơ đồ tủ tải lại mỗi 3 giây ở màn gốc; ô chưa từng báo cảm biến thì bỏ
+// qua) và thời gian không ai chạm màn hình. Hết giờ ⇒ onTimeout(). Trả { door, left } để vẽ nhắc cửa + đếm ngược.
+function useAfterOpenWatch({ lockerInfo, boxLabel, doorWaitSec, paused, onTimeout }) {
+  const [door, setDoor] = useState(null);
+  const [left, setLeft] = useState(AFTER_OPEN_IDLE_SEC);
+  const doorRef = useRef(null);
+  const leftRef = useRef(AFTER_OPEN_IDLE_SEC);
+  const openSecRef = useRef(0);
+  const pausedRef = useRef(paused);
+  const timeoutRef = useRef(onTimeout);
+  pausedRef.current = paused;
+  timeoutRef.current = onTimeout;
+  const setLeftTo = useCallback((n) => { leftRef.current = n; setLeft(n); }, []);
+
+  const cell = lockerInfo?.boxes?.find(c => String(c.boxNumber) === String(boxLabel));
+  const known = Boolean(cell?.hwState);
+  const open = cell?.doorOpen === true;
+  useEffect(() => {
+    if (!known) return;
+    const prev = doorRef.current;
+    if (open && prev !== 'open' && prev !== 'timeout') {
+      doorRef.current = 'open';
+      openSecRef.current = 0;
+      setDoor('open');
+      beepDoor();
+    } else if (!open && (prev === 'open' || prev === 'timeout')) {
+      // Cửa đã đóng: khách lấy / cất đồ xong, có thể đã bỏ đi ⇒ rút ngắn còn AUTO_HOME_SEC.
+      doorRef.current = 'closed';
+      setDoor('closed');
+      setLeftTo(Math.min(leftRef.current, AUTO_HOME_SEC));
+    }
+  }, [known, open, setLeftTo]);
+
+  // Chạm / gõ phím ⇒ khách còn đứng đó: đếm lại từ đầu.
+  useEffect(() => {
+    const touch = () => {
+      const base = doorRef.current === 'closed' || doorRef.current === 'timeout' ? AUTO_HOME_SEC : AFTER_OPEN_IDLE_SEC;
+      if (leftRef.current < base) setLeftTo(base);
+    };
+    window.addEventListener('pointerdown', touch);
+    window.addEventListener('keydown', touch);
+    return () => {
+      window.removeEventListener('pointerdown', touch);
+      window.removeEventListener('keydown', touch);
+    };
+  }, [setLeftTo]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      // Cửa còn mở ⇒ không tự về, bíp nhắc; quá mốc admin (máy chủ đã báo KTV) ⇒ thôi giữ màn.
+      if (doorRef.current === 'open') {
+        openSecRef.current += 1;
+        if (openSecRef.current % DOOR_BEEP_EVERY_SEC === 0) beepDoor();
+        if (openSecRef.current >= doorWaitSec) {
+          doorRef.current = 'timeout';
+          setDoor('timeout');
+          setLeftTo(AUTO_HOME_SEC);
+        }
+        return;
+      }
+      if (pausedRef.current || leftRef.current <= 0) return;
+      setLeftTo(leftRef.current - 1);
+      if (leftRef.current <= 0) timeoutRef.current?.();
+    }, 1000);
+    return () => clearInterval(id);
+  }, [doorWaitSec, setLeftTo]);
+
+  return { door, left };
+}
+
+function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess, goHome, dropDoneMessage, pinNotice, successExtra, lockerInfo, doorWaitSec = DOOR_WAIT_DEFAULT_SEC, onIdle }) {
   const { t } = useT();
   const [loading, setLoading] = useState('');
   const [msg, setMsg] = useState('');
+  const { door, left } = useAfterOpenWatch({
+    lockerInfo, boxLabel, doorWaitSec, paused: Boolean(loading),
+    onTimeout: () => { closeDialog(); (onIdle || goHome)(); },
+  });
+  const autoHome = (
+    <p className="countdown">
+      {door === 'open'
+        ? t('doorWatch.waiting')
+        : t(nextStep === 'CONFIRM_DROP' ? 'after.autoHomeDrop' : 'after.autoHomeRental',
+          { n: <strong>{left}</strong>, count: left })}
+    </p>
+  );
 
   const run = async (key, action, title, message, extra = null) => {
     setLoading(key); setMsg('');
@@ -1900,6 +2002,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
           {t('after.dropHint', { close: <strong>{t('after.dropHintClose')}</strong> })}
         </p>
         <div style={panel}>
+          <DoorAlert state={door} n={boxLabel} />
           {pinNotice}
           <Btn onClick={() => run('drop', api.confirmDropWithCode, t('after.dropped'), dropDoneMessage, successExtra)} loading={loading === 'drop'}>
             <CheckCircle size={18} /> {t('after.dropDone')}
@@ -1908,6 +2011,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
             {t('after.later')}
           </Btn>
           {msg && <Msg type="error" text={msg} />}
+          {autoHome}
         </div>
       </div>
     );
@@ -1930,6 +2034,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
         {t('after.rentalHint', { end: <strong>{t('after.rentalHintEnd')}</strong> })}
       </p>
       <div style={panel}>
+        <DoorAlert state={door} n={boxLabel} />
         <Btn onClick={endRental} loading={loading === 'end'}>
           <LogOut size={18} /> {t('after.endBtn')}
         </Btn>
@@ -1944,6 +2049,7 @@ function AfterOpenPanel({ nextStep, accessCode, lockerId, boxLabel, showSuccess,
           <Unlock size={18} /> {t('after.keepBtn')}
         </Btn>
         {msg && <Msg type="error" text={msg} />}
+        {autoHome}
       </div>
     </div>
   );
@@ -2122,7 +2228,7 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
 // ============================================
 // STAFF
 // ============================================
-function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId }) {
+function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWaitSec, finishSession }) {
   const { t } = useT();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -2196,7 +2302,10 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId }) {
         lockerId={activeLockerId}
         boxLabel={afterOpen.boxLabel}
         showSuccess={showSuccess}
-        goHome={goHome} />
+        goHome={goHome}
+        lockerInfo={lockerInfo}
+        doorWaitSec={doorWaitSec}
+        onIdle={finishSession} />
     );
   }
 
@@ -2260,6 +2369,43 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId }) {
 // ============================================
 // SUCCESS SCREEN (Redesigned)
 // ============================================
+// Khung nhắc cửa ô (F3-G26) — dùng chung cho màn hoàn tất và màn "Ô đã mở".
+// state: null | 'open' (chờ đóng) | 'closed' (đã đóng sau khi mở) | 'timeout' (mở quá mốc, đã báo KTV).
+function DoorAlert({ state, n }) {
+  const { t } = useT();
+  if (state === 'open') {
+    return (
+      <div className="door-alert door-alert-open" role="alert">
+        <AlertTriangle size={22} />
+        <div>
+          <strong>{t('doorWatch.closeTitle', { n })}</strong>
+          <span>{t('doorWatch.closeHint')}</span>
+        </div>
+      </div>
+    );
+  }
+  if (state === 'closed') {
+    return (
+      <div className="door-alert door-alert-closed" role="status">
+        <CheckCircle size={22} />
+        <div><strong>{t('doorWatch.closed', { n })}</strong></div>
+      </div>
+    );
+  }
+  if (state === 'timeout') {
+    return (
+      <div className="door-alert door-alert-timeout" role="alert">
+        <Wrench size={22} />
+        <div>
+          <strong>{t('doorWatch.stillOpen', { n })}</strong>
+          <span>{t('doorWatch.techNotified')}</span>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
 function SuccessScreen({ goHome, title, msg, extra, countdown, doorState }) {
   const { t } = useT();
   const hasCard = Boolean(extra && (extra.orderCode || extra.reportCode || extra.boxNumber || extra.orderPin));
@@ -2273,30 +2419,7 @@ function SuccessScreen({ goHome, title, msg, extra, countdown, doorState }) {
         </div>
         <h2 className="success-title">{title}</h2>
         <p className="success-msg">{msg}</p>
-        {doorState === 'open' && (
-          <div className="door-alert door-alert-open" role="alert">
-            <AlertTriangle size={22} />
-            <div>
-              <strong>{t('doorWatch.closeTitle', { n: doorBox })}</strong>
-              <span>{t('doorWatch.closeHint')}</span>
-            </div>
-          </div>
-        )}
-        {doorState === 'closed' && (
-          <div className="door-alert door-alert-closed" role="status">
-            <CheckCircle size={22} />
-            <div><strong>{t('doorWatch.closed', { n: doorBox })}</strong></div>
-          </div>
-        )}
-        {doorState === 'timeout' && (
-          <div className="door-alert door-alert-timeout" role="alert">
-            <Wrench size={22} />
-            <div>
-              <strong>{t('doorWatch.stillOpen', { n: doorBox })}</strong>
-              <span>{t('doorWatch.techNotified')}</span>
-            </div>
-          </div>
-        )}
+        <DoorAlert state={doorState} n={doorBox} />
         <div className="success-actions">
           <Btn onClick={goHome} variant="primary"><Home size={20} /> {t('success.home')}</Btn>
           <p className="countdown">

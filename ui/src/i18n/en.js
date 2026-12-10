@@ -235,6 +235,10 @@ export default {
   'after.stillTitle': 'Rental still active',
   'after.stillMsg': 'Your rental has not ended. Remember to close the door; your code works until the rental expires. When you take everything, enter the code again and choose "end rental".',
   'after.keepBtn': 'Just take/store items — keep renting',
+  'after.autoHomeRental': 'No action: back to the home screen in {n} seconds — your rental continues.',
+  'after.autoHomeRental_one': 'No action: back to the home screen in {n} second — your rental continues.',
+  'after.autoHomeDrop': 'No action: back to the home screen in {n} seconds — confirm the drop-off later in the app.',
+  'after.autoHomeDrop_one': 'No action: back to the home screen in {n} second — confirm the drop-off later in the app.',
 
   // ─── Report a faulty compartment ───
   'report.title': 'Report a faulty compartment',

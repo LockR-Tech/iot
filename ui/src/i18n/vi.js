@@ -236,6 +236,10 @@ export default {
   'after.stillTitle': 'Vẫn đang thuê ô',
   'after.stillMsg': 'Đơn thuê chưa kết thúc. Nhớ đóng cửa ô; mã mở ô vẫn dùng được tới khi hết hạn thuê. Khi lấy hết đồ, nhập lại mã và chọn "kết thúc thuê".',
   'after.keepBtn': 'Chỉ lấy/cất đồ — tiếp tục thuê',
+  'after.autoHomeRental': 'Không bấm gì thì tự về màn hình chính sau {n} giây — đơn vẫn đang thuê.',
+  'after.autoHomeRental_one': 'Không bấm gì thì tự về màn hình chính sau {n} giây — đơn vẫn đang thuê.',
+  'after.autoHomeDrop': 'Không bấm gì thì tự về màn hình chính sau {n} giây — xác nhận bỏ hàng sau trên ứng dụng.',
+  'after.autoHomeDrop_one': 'Không bấm gì thì tự về màn hình chính sau {n} giây — xác nhận bỏ hàng sau trên ứng dụng.',
 
   // ─── Báo ô tủ hư ───
   'report.title': 'Báo ô tủ hư',
