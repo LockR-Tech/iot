@@ -1,17 +1,22 @@
-"""Bảng thử kiosk ảo: bật kiosk (iot/ui, cổng 3002) + bảng điều khiển chọn tình huống (cổng 3010).
+"""Bảng thử kiosk ảo — hai cách chạy:
 
-Chạy: bấm đúp `Chay-thu-kiosk.cmd` (Windows) / `./chay-thu-kiosk.sh` (macOS, Linux),
-hoặc `uv run python tests/kiosk-thu/bang_dieu_khien.py` trong thư mục iot.
+1. Trạm thử trên VM (`--tram`, xem `vm/`): MỌI tủ ảo chạy thường trực, kiosk (bản build của iot/ui) phục vụ ở
+   `/kiosk/` cùng trang; người thử chỉ mở link chung https://api.locker-drone.tech/thu-kiosk/ và chọn tủ.
+2. Trên máy cá nhân: bật kiosk (iot/ui, cổng 3002) + bảng điều khiển (cổng 3010), MỘT tủ ảo chạy trên máy đó.
+   `uv run python tests/kiosk-thu/bang_dieu_khien.py` trong thư mục iot (hoặc `Chay-thu-kiosk.cmd cuc-bo`).
 
-Tuỳ chọn: --cong 3010 (cổng bảng điều khiển) · --khong-mo (không tự mở trình duyệt) · --khong-kiosk (không bật kiosk).
-Chỉ nghe trên 127.0.0.1 — máy khác trong mạng không vào được.
+Tuỳ chọn: --cong 3010 · --khong-mo (không tự mở trình duyệt) · --khong-kiosk (không bật kiosk) ·
+--tram (chế độ trạm thử) · --nghe 127.0.0.1 (địa chỉ nghe; trong container: 0.0.0.0) ·
+--ten-mien api.locker-drone.tech (Host được nhận, ngoài 127.0.0.1 / localhost) · --kiosk-dist DIR (bản build kiosk).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import mimetypes
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -20,12 +25,14 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 THU_MUC = Path(__file__).resolve().parent
 sys.path.insert(0, str(THU_MUC))
 
 from lockr_api import ApiError  # noqa: E402
 from phien_thu import PhienThu  # noqa: E402
+from tram_thu import TramThu, chi_tu_tu_env  # noqa: E402
 
 UI = THU_MUC.parents[1] / "ui"
 WEB = THU_MUC / "web"
@@ -39,22 +46,41 @@ NOI_DUNG_ENV = (
     "VITE_LOCAL_API_URL=http://localhost:8000\n"
 )
 KIEU = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-        ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+        ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+        ".json": "application/json", ".woff2": "font/woff2", ".woff": "font/woff", ".webp": "image/webp",
+        ".mp3": "audio/mpeg", ".wav": "audio/wav", ".webmanifest": "application/manifest+json"}
+# Trạm thử công khai: thao tác tốn API / khởi động lại tủ ảo chỉ nhận mỗi chừng này giây (theo tủ).
+GIOI_HAN_GIAY = {"/api/doc-tu": 20, "/api/tim-o-ket": 5, "bat-tu-ao": 20}
+
+
+def kieu_tep(tep: Path) -> str:
+    return KIEU.get(tep.suffix.lower()) or mimetypes.guess_type(tep.name)[0] or "application/octet-stream"
+
+
+class GioiHan:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._luc: dict[str, float] = {}
+
+    def cho_phep(self, khoa: str, giay: float) -> bool:
+        bay_gio = time.time()
+        with self._lock:
+            if bay_gio - self._luc.get(khoa, 0) < giay:
+                return False
+            self._luc[khoa] = bay_gio
+            return True
 
 
 def khoi_dong_phien(phien):
-    """Đọc danh sách tủ, bật tủ ảo (hoặc gắn vào bộ điều khiển đang có) cho tủ đang cài, tìm ô kẹt "cửa mở"."""
+    """Đọc danh sách tủ; đã chọn tủ từ lần trước thì bật tủ ảo cho tủ đó và tìm ô kẹt "cửa mở"."""
     phien.doc_cac_tu()
-    try:
-        phien.chon_tu_theo_api(phien.cfg.get("locker_id"))
-    except ValueError as e:
-        phien.ghi(f"{e} — bấm ⚙ Cài đặt để chọn tủ khác.", "loi")
+    locker_id = phien.cfg.get("locker_id")
+    if locker_id is None:
+        phien.ghi("Chọn tủ ảo để thử ở thanh trên cùng.")
         return
-    if phien.cua.che_do == "gan-vao":
-        phien.ghi("Tủ đang chọn đã có bộ điều khiển khác chạy (máy giả lập trên VM) — công cụ không chạy thêm bộ "
-                  "điều khiển, chỉ giữ cửa khi tình huống cần.")
-    time.sleep(3)
-    phien.tim_o_ket()
+    with phien._lock:
+        phien.dang_doi_tu = True
+    phien._chon_tu_nen(locker_id)
 
 
 def cong_mo(cong: int, host: str = "127.0.0.1") -> bool:
@@ -139,47 +165,78 @@ class Kiosk:
                     pass
 
 
-def tao_handler(phien: PhienThu, kiosk: Kiosk, cong: int):
-    host_hop_le = {f"127.0.0.1:{cong}", f"localhost:{cong}"}
+def tao_handler(phien: PhienThu | None, kiosk: Kiosk | None, cong: int, tram: TramThu | None = None,
+                ten_mien: tuple[str, ...] = (), kiosk_dist: Path | None = None):
+    """`tram` ⇒ chế độ trạm thử (mọi yêu cầu mang `tu`); không ⇒ một phiên trên máy cá nhân."""
+    host_hop_le = {f"127.0.0.1:{cong}", f"localhost:{cong}"} | {h.lower() for h in ten_mien}
+    gioi_han = GioiHan()
+    dist = kiosk_dist.resolve() if kiosk_dist else None
+
+    def lay_phien(tu) -> PhienThu:
+        return tram.phien_cua(tu) if tram is not None else phien
+
+    def thong_tin_kiosk() -> dict:
+        if tram is not None:
+            co = bool(dist and (dist / "index.html").is_file())
+            return {"chay": co, "dang_bat": False, "loi": "" if co else "Trạm thử chưa có bản build kiosk."}
+        return {"chay": kiosk.dang_chay(), "dang_bat": kiosk.dang_bat, "loi": kiosk.loi}
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "LockrKioskThu/1"
+        server_version = "LockrKioskThu/2"
 
         def log_message(self, fmt, *args):  # yên lặng — nhật ký đã có trên giao diện
             pass
 
         def _host_ok(self) -> bool:
-            return (self.headers.get("Host") or "") in host_hop_le
+            return (self.headers.get("Host") or "").lower() in host_hop_le
 
-        def _json(self, data, status: int = 200):
-            raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        def _gui(self, status: int, kieu: str, raw: bytes, cache: str = "no-store"):
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", kieu)
+            self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def _json(self, data, status: int = 200):
+            raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+            self._gui(status, "application/json; charset=utf-8", raw)
+
+        def _tep(self, goc: Path, ten: str, cache: str = "no-store") -> bool:
+            tep = (goc / ten).resolve()
+            if goc not in tep.parents or not tep.is_file():
+                return False
+            self._gui(200, kieu_tep(tep), tep.read_bytes(), cache)
+            return True
 
         def do_GET(self):
             if not self._host_ok():
                 return self._json({"loi": "Host không hợp lệ"}, 403)
-            duong = self.path.split("?", 1)[0]
+            duong, _, truy_van = self.path.partition("?")
             if duong == "/api/trang-thai":
-                tt = phien.trang_thai()
-                tt["kiosk"] = {"chay": kiosk.dang_chay(), "dang_bat": kiosk.dang_bat, "loi": kiosk.loi}
+                if tram is not None:
+                    tu = (parse_qs(truy_van).get("tu") or [""])[0]
+                    tt = tram.trang_thai(tu)
+                else:
+                    tt = phien.trang_thai()
+                    tt["tram"] = {"che_do": "cuc-bo"}
+                tt["kiosk"] = thong_tin_kiosk()
                 return self._json(tt)
-            ten = "index.html" if duong in ("/", "") else duong.lstrip("/")
-            tep = (WEB / ten).resolve()
-            if WEB.resolve() not in tep.parents or not tep.is_file():
-                self.send_error(404)
+            if duong.startswith("/api/"):
+                return self._json({"loi": "Không có"}, 404)
+            if dist is not None and (duong == "/kiosk" or duong.startswith("/kiosk/")):
+                ten = duong[len("/kiosk"):].lstrip("/")
+                if ten.startswith("assets/") and self._tep(dist, ten, "public, max-age=604800, immutable"):
+                    return
+                if ten and self._tep(dist, ten):
+                    return
+                if ten.startswith("assets/") or not self._tep(dist, "index.html"):  # trang đơn: về index.html
+                    self.send_error(404)
                 return
-            raw = tep.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", KIEU.get(tep.suffix, "application/octet-stream"))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            ten = "index.html" if duong in ("/", "") else duong.lstrip("/")
+            if not self._tep(WEB.resolve(), ten):
+                self.send_error(404)
 
         def do_POST(self):
             # Đọc hết thân yêu cầu TRƯỚC khi trả lời (kể cả khi từ chối): trả lời lúc còn dữ liệu chưa đọc thì
@@ -188,7 +245,7 @@ def tao_handler(phien: PhienThu, kiosk: Kiosk, cong: int):
                 do_dai = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 do_dai = -1
-            if not 0 <= do_dai <= 1_000_000:
+            if not 0 <= do_dai <= 100_000:
                 self.close_connection = True
                 return self._json({"loi": "Yêu cầu không hợp lệ"}, 400)
             raw = self.rfile.read(do_dai) if do_dai else b""
@@ -206,37 +263,75 @@ def tao_handler(phien: PhienThu, kiosk: Kiosk, cong: int):
             except (ValueError, ApiError) as e:
                 return self._json({"loi": getattr(e, "message", None) or str(e)}, 400)
 
+        def _cham(self, viec: str, tu) -> None:
+            if tram is not None and viec in GIOI_HAN_GIAY and not gioi_han.cho_phep(f"{viec}:{tu}", GIOI_HAN_GIAY[viec]):
+                raise ValueError("Vừa làm việc này rồi — chờ ít giây rồi thử lại.")
+
         def _xu_ly(self, duong: str, b: dict):
-            if duong == "/api/chay":
-                luot = phien.chay(str(b.get("id") or ""))
-                return {"ok": True, "luot": luot.id}
-            if duong == "/api/dung":
-                phien.dung()
-                return {"ok": True}
-            if duong == "/api/cua":
-                return {"ok": True, "tin": phien.thao_tac_cua(str(b.get("viec") or ""), b.get("so_o"))}
-            if duong == "/api/ktv":
-                return {"ok": True, "tin": phien.ktv(str(b.get("viec") or ""))}
-            if duong == "/api/danh-dau":
-                phien.danh_dau(int(b.get("i", -1)), b.get("dung"))
-                return {"ok": True}
-            if duong == "/api/cai-dat":
-                loi = phien.doi_cau_hinh(b)
-                return {"ok": not loi, "loi_ds": loi}
-            if duong == "/api/kiem-tai-khoan":
-                return {"ok": True, "ds": phien.thu_dang_nhap()}
-            if duong == "/api/don-dep":
-                return {"ok": True, "ds": phien.don_dep()}
-            if duong == "/api/tim-o-ket":
-                return {"ok": True, "ds": phien.tim_o_ket()}
+            tu = b.get("tu")
+            if duong == "/api/doc-tu":
+                if tram is not None:
+                    if not gioi_han.cho_phep("doc-tu", GIOI_HAN_GIAY["/api/doc-tu"]):
+                        return {"ok": True, "ds": tram.ds_tinh_trang()}
+                    tram.doc_cac_tu()
+                    return {"ok": True, "ds": tram.ds_tinh_trang()}
+                return {"ok": True, "ds": phien.doc_cac_tu()}
+            if duong == "/api/chon-tu":
+                if tram is not None:
+                    tram.phien_cua(b.get("locker_id"))
+                    return {"ok": True}
+                return {"ok": True, "tin": phien.chon_tu(b.get("locker_id"))}
             if duong == "/api/bat-kiosk":
-                if not kiosk.dang_chay() and not kiosk.dang_bat:
+                if kiosk is not None and not kiosk.dang_chay() and not kiosk.dang_bat:
                     kiosk.loi = ""
                     threading.Thread(target=kiosk.bat, daemon=True).start()
                 return {"ok": True}
+            p = lay_phien(tu)
+            if duong == "/api/chay":
+                luot = p.chay(str(b.get("id") or ""), chu=str(b.get("ai") or ""))
+                return {"ok": True, "luot": luot.id}
+            if duong == "/api/bat-dau":
+                return {"ok": True, "tin": p.bat_dau()}
+            if duong == "/api/dung":
+                p.dung()
+                return {"ok": True}
+            if duong == "/api/cua":
+                viec = str(b.get("viec") or "")
+                self._cham(viec, tu)
+                return {"ok": True, "tin": p.thao_tac_cua(viec, b.get("so_o"))}
+            if duong == "/api/danh-dau":
+                p.danh_dau(int(b.get("i", -1)), b.get("dung"))
+                return {"ok": True}
+            if duong == "/api/tim-o-ket":
+                self._cham(duong, tu)
+                return {"ok": True, "ds": p.tim_o_ket()}
             raise ValueError(f"Không có {duong}")
 
     return Handler
+
+
+def _dung_khi_sigterm(*_a):
+    raise KeyboardInterrupt  # docker stop ⇒ tắt êm: đóng cửa ô đang giữ, tắt tủ ảo
+
+
+def chay_tram(args):
+    """Trạm thử trên VM: không mở trình duyệt, không bật Vite — kiosk là bản build ở `--kiosk-dist`."""
+    tram = TramThu(chi_tu=chi_tu_tu_env())
+    dist = Path(args.kiosk_dist) if args.kiosk_dist else None
+    server = ThreadingHTTPServer((args.nghe, args.cong),
+                                 tao_handler(None, None, args.cong, tram, tuple(args.ten_mien or ()), dist))
+    server.daemon_threads = True
+    threading.Thread(target=tram.khoi_dong, daemon=True, name="khoi-dong").start()
+    print(f"Trạm thử kiosk ảo: nghe {args.nghe}:{args.cong}, Host nhận: {', '.join(args.ten_mien or []) or '—'}, "
+          f"kiosk: {dist or 'không có'}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print("Trạm thử đang tắt: đóng cửa ô đang giữ, tắt các tủ ảo…", flush=True)
+        tram.tat()
+        server.server_close()
 
 
 def main():
@@ -244,7 +339,14 @@ def main():
     ap.add_argument("--cong", type=int, default=3010)
     ap.add_argument("--khong-mo", action="store_true", help="không tự mở trình duyệt")
     ap.add_argument("--khong-kiosk", action="store_true", help="không bật kiosk (đã chạy sẵn ở nơi khác)")
+    ap.add_argument("--tram", action="store_true", help="trạm thử trên VM: chạy mọi tủ ảo, kiosk ở /kiosk/")
+    ap.add_argument("--nghe", default="127.0.0.1", help="địa chỉ nghe (trong container: 0.0.0.0)")
+    ap.add_argument("--ten-mien", action="append", help="Host được nhận thêm, VD api.locker-drone.tech")
+    ap.add_argument("--kiosk-dist", help="thư mục bản build kiosk (trạm thử)")
     args = ap.parse_args()
+    signal.signal(signal.SIGTERM, _dung_khi_sigterm)
+    if args.tram:
+        return chay_tram(args)
 
     phien = PhienThu()
     kiosk = Kiosk(phien.ghi)
