@@ -641,10 +641,36 @@ html, body, #root {
 .order-summary-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
 .order-summary > .btn { margin-top: auto; }
 
+/* ─── Chọn loại đơn (thuê ô / gửi hàng cho người khác, F2-G16) + ô nhập người nhận ─── */
+.header-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.order-kind-switch { display: inline-flex; padding: 4px; border-radius: 14px; background: var(--bg-card-hover); border: 1px solid var(--border); }
+.order-kind-switch button {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 42px;
+  padding: 8px 16px; border: 0; border-radius: 10px; background: transparent;
+  font-size: 14px; font-weight: 800; color: var(--text-secondary); cursor: pointer; transition: var(--transition);
+}
+.order-kind-switch button.active { background: var(--accent); color: #fff; box-shadow: 0 4px 12px var(--accent-glow); }
+.send-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
+.send-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.send-field.wide { grid-column: 1 / -1; }
+.send-field > span { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--text-secondary); }
+.send-field em { font-style: normal; color: #dc2626; }
+.send-field .input.invalid { border-color: #ef4444; }
+.send-field-err { font-size: 12px; font-weight: 600; color: #b91c1c; }
+.send-self { align-items: center; flex-wrap: wrap; }
+.send-self > span { flex: 1; min-width: 220px; }
+.send-self-switch.btn { width: auto; min-height: 0; padding: 8px 14px; border-radius: 10px; font-size: 13px; }
+.send-cell-warn { font-size: 13.5px; }
+.order-summary-rows .receiver strong { overflow-wrap: anywhere; }
+/* Email người nhận (đã che) không bị ngắt giữa chữ. */
+.send-drop-notice .pin-notice-badge strong { white-space: nowrap; }
+
 @media (max-width: 760px) {
   .screen.screen-order { overflow-y: auto; }
   .order-layout { grid-template-columns: 1fr; }
   .order-form, .order-summary { overflow: visible; }
+  .send-fields { grid-template-columns: 1fr; }
+  .header { flex-wrap: wrap; }
   .screen.screen-boxes { overflow-y: auto; }
   .boxes-layout { grid-template-columns: 1fr; }
   .boxes-side, .boxes-main { overflow: visible; }

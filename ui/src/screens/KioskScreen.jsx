@@ -92,6 +92,10 @@ export default function KioskScreen() {
   const [orderPin, setOrderPin] = useState('');
   const [orderCode, setOrderCode] = useState('');
   const [totalPrice, setTotalPrice] = useState(0);
+  // Màn thông tin đơn: 'RENTAL' (thuê ô cất đồ cho mình) hay 'SEND' (gửi hàng cho người khác, F2-G16).
+  const [orderKind, setOrderKind] = useState('RENTAL');
+  // Người nhận của đơn gửi vừa tạo ({ phone, email, name }) — màn trả tiền / bỏ hàng báo mã đi về đâu.
+  const [sendReceiver, setSendReceiver] = useState(null);
   const [successTitle, setSuccessTitle] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [successExtra, setSuccessExtra] = useState(null);
@@ -186,6 +190,7 @@ export default function KioskScreen() {
     setJwt(''); setEmail(''); setPhone(''); setLoginMethod('phone'); setTempToken(''); setUserName('');
     setSelectedBox(null); setOrderId(null);
     setOrderPin(''); setOrderCode(''); setTotalPrice(0);
+    setOrderKind('RENTAL'); setSendReceiver(null);
     setAfterLogin('boxes'); setReportBoxId(null);
     setScreen('home'); setHistory(['home']);
     if (cdRef.current) clearInterval(cdRef.current);
@@ -266,8 +271,8 @@ export default function KioskScreen() {
       {screen === 'register' && <RegisterScreen go={go} next={afterLogin} goHome={goHome} tempToken={tempToken} setJwt={setJwt} setUserName={setUserName} />}
       {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} activeLockerId={activeLockerId} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
       {screen === 'report' && <ReportScreen goHome={goHome} jwt={jwt} userName={userName} lockerInfo={lockerInfo} activeLockerId={activeLockerId} initialBoxId={reportBoxId} showSuccess={showSuccess} />}
-      {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} />}
-      {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} lockerInfo={lockerInfo} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
+      {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} orderKind={orderKind} setOrderKind={setOrderKind} ownContact={loginMethod === 'email' ? { email } : { phone }} setSendReceiver={setSendReceiver} />}
+      {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} lockerInfo={lockerInfo} doorWaitSec={doorWaitSec} finishSession={finishSession} orderKind={orderKind} sendReceiver={sendReceiver} />}
       {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
       {screen === 'success' && <SuccessScreen goHome={finishSession} title={successTitle} msg={successMsg} extra={successExtra} countdown={countdown} doorState={doorState} />}
       <DialogHost />
@@ -278,11 +283,12 @@ export default function KioskScreen() {
 // ============================================
 // Shared Components
 // ============================================
-function Header({ onBack, title }) {
+function Header({ onBack, title, children }) {
   return (
     <div className="header">
       <button className="back-btn" onClick={onBack}><ArrowLeft size={20} /></button>
       <h2>{title}</h2>
+      {children && <div className="header-right">{children}</div>}
     </div>
   );
 }
@@ -374,6 +380,27 @@ function PinNotice({ pin, contact, compact = false }) {
             })}</>
           )}
         </span>
+      </div>
+    </div>
+  );
+}
+
+// Đơn gửi hàng (F2-G16): mã trong đơn lúc này là mã BỎ HÀNG một lần của người gửi — khác mã lấy hàng.
+// Xác nhận đã bỏ hàng xong thì mã này hết hiệu lực, server cấp mã lấy hàng mới và chỉ gửi cho người
+// nhận (F2-G14): kiosk không bao giờ hiện mã lấy hàng cho người gửi.
+function SendDropNotice({ pin, receiverEmail, compact = false }) {
+  const { t } = useT();
+  return (
+    <div className={`pin-notice send-drop-notice ${compact ? 'compact' : ''}`}>
+      {pin && (
+        <>
+          <div className="pin-notice-label"><KeyRound size={14} /> {t('send.dropCodeLabel')}</div>
+          <div className="pin-notice-code">{pin}</div>
+        </>
+      )}
+      <div className="pin-notice-badge email">
+        <Mail size={18} />
+        <span>{t('send.dropCodeNote', { email: <strong>{maskEmail(receiverEmail) || t('send.receiverShort')}</strong> })}</span>
       </div>
     </div>
   );
@@ -1227,24 +1254,152 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
   );
 }
 
+// Đơn gửi hàng (F2-G16): người nhận bắt buộc SĐT + email (backend cũng kiểm), cùng mẫu với app mobile
+// (send_parcel_page.dart). Gửi hàng chỉ dùng ô thường — giá gửi luôn tính theo ô STANDARD ở server.
+const SEND_PHONE_RE = /^0\d{9}$/;
+const SEND_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+// Số điện thoại về dạng 0xxxxxxxxx để so với số đăng nhập (khách có thể gõ +84… / 84…).
+const normalizeVnPhone = (value) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.startsWith('84') && digits.length === 11 ? `0${digits.slice(2)}` : digits;
+};
+const isSendCell = (box) => !['XL', 'LUGGAGE', 'DRONE'].includes(String(box?.cellType || '').toUpperCase());
+// Màn kiosk ai đi ngang cũng thấy ⇒ chỉ hiện một phần email người nhận.
+const maskEmail = (email) => {
+  const value = String(email || '').trim();
+  const at = value.indexOf('@');
+  if (at < 1) return value;
+  const name = value.slice(0, at);
+  return `${name.slice(0, Math.min(2, name.length - 1) || 1)}***${value.slice(at)}`;
+};
+
+// Mã giảm giá dùng chung cho đơn thuê và đơn gửi: kiểm với server theo tổng tiền hiện tại, tính lại phần
+// giảm mỗi khi tổng đổi; không còn đạt đơn tối thiểu thì báo và không trừ.
+function usePromo({ jwt, activeLockerId, subtotal }) {
+  const { t } = useT();
+  const [code, setCode] = useState('');
+  const [applied, setApplied] = useState(false);
+  const [discount, setDiscount] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState(null);
+
+  const minOrder = Number(detail?.minOrderAmount) || 0;
+  const belowMin = applied && minOrder > 0 && subtotal < minOrder;
+  useEffect(() => {
+    if (!applied || !detail || belowMin) { setDiscount(0); return; }
+    let value = 0;
+    if (detail.discountType === 'PERCENTAGE') {
+      value = Math.round(subtotal * Number(detail.discountValue) / 100);
+      if (detail.maxDiscountAmount) value = Math.min(value, Number(detail.maxDiscountAmount));
+    } else if (detail.discountType === 'FIXED_AMOUNT') {
+      value = Number(detail.discountValue);
+    }
+    setDiscount(Math.min(value, subtotal));
+  }, [applied, detail, belowMin, subtotal]);
+
+  const reset = () => { setApplied(false); setError(''); setDiscount(0); setDetail(null); };
+  const apply = async () => {
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    setLoading(true); reset();
+    try {
+      // Backend trả { code, valid, reason, promotion } — trước đây đọc nhầm cả gói là voucher nên mã
+      // nào cũng hiện "đã áp dụng".
+      const res = await api.validatePromotionCode(trimmed, jwt, activeLockerId, subtotal);
+      const result = res?.data;
+      if (res?.success && result?.valid && result.promotion) {
+        setDetail(result.promotion);
+        setApplied(true);
+      } else {
+        setError(result?.reason || res?.message || t('order.promoInvalid'));
+      }
+    } catch {
+      setError(t('order.promoCheckError'));
+    }
+    setLoading(false);
+  };
+  const edit = (value) => {
+    setCode(value.toUpperCase());
+    if (applied || error) reset();
+  };
+  const clear = () => { setCode(''); reset(); };
+  return {
+    code, applied, discount, loading, error, detail, minOrder, belowMin, apply, edit, clear,
+    // Mã gửi kèm khi tạo đơn: chỉ mã đã kiểm hợp lệ và còn đạt đơn tối thiểu.
+    usable: applied && !belowMin && code.trim() ? code.trim() : undefined,
+  };
+}
+
+function PromoBlock({ promo, fmt }) {
+  const { t } = useT();
+  return (
+    <div className="order-block">
+      <div className="order-block-title"><CreditCard size={16} /> {t('order.promo')} <span className="order-optional">{t('order.optional')}</span></div>
+      <div className="promo-row">
+        <input className="input" value={promo.code} onChange={e => promo.edit(e.target.value)}
+          placeholder={t('order.promoPlaceholder')} style={{ textTransform: 'uppercase' }} disabled={promo.applied || promo.loading} />
+        {!promo.applied ? (
+          <button className="btn btn-primary promo-btn" onClick={promo.apply} disabled={!promo.code.trim() || promo.loading}>
+            {promo.loading ? <Loader2 size={18} style={{ animation: 'spin 0.6s linear infinite' }} /> : t('order.apply')}
+          </button>
+        ) : (
+          <button className="btn btn-secondary promo-btn" onClick={promo.clear}>
+            <X size={18} /> {t('order.removePromo')}
+          </button>
+        )}
+      </div>
+      {promo.error && <div className="promo-msg error"><AlertTriangle size={14} /> {promo.error}</div>}
+      {promo.applied && promo.detail && (
+        <div className={`promo-msg ${promo.belowMin ? 'warn' : 'ok'}`}>
+          <CheckCircle size={14} />
+          <span>
+            {t(promo.belowMin ? 'order.promoBelowMin' : 'order.promoApplied', {
+              title: <strong>{promo.detail.title || promo.detail.name}</strong>,
+              min: fmt(promo.minOrder),
+              amount: fmt(promo.discount),
+            })}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Chọn loại đơn ngay trên đầu màn thông tin đơn: thuê ô cho mình hay gửi hàng cho người khác.
+function OrderKindSwitch({ kind, onChange }) {
+  const { t } = useT();
+  return (
+    <div className="order-kind-switch" role="tablist" aria-label={t('orderKind.label')}>
+      <button role="tab" aria-selected={kind === 'RENTAL'} className={kind === 'RENTAL' ? 'active' : ''} onClick={() => onChange('RENTAL')}>
+        <Package size={16} /> {t('orderKind.rental')}
+      </button>
+      <button role="tab" aria-selected={kind === 'SEND'} className={kind === 'SEND' ? 'active' : ''} onClick={() => onChange('SEND')}>
+        <Send size={16} /> {t('orderKind.send')}
+      </button>
+    </div>
+  );
+}
+
 // ============================================
 // ORDER INFO
 // ============================================
-function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, setOrderCode, setTotalPrice, activeLockerId }) {
+function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, setOrderCode, setTotalPrice, activeLockerId, orderKind = 'RENTAL', setOrderKind, ownContact, setSendReceiver }) {
   const { t, lang } = useT();
+  const isSend = orderKind === 'SEND';
   const [note, setNote] = useState('');
   const [hours, setHours] = useState(4);
 
-  // Promo states
-  const [promoCode, setPromoCode] = useState('');
-  const [promoApplied, setPromoApplied] = useState(false);
-  const [promoDiscount, setPromoDiscount] = useState(0);
-  const [promoLoading, setPromoLoading] = useState(false);
-  const [promoError, setPromoError] = useState('');
-  const [promoDetail, setPromoDetail] = useState(null);
-
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
+  // Lỗi máy chủ báo gửi cho chính mình (SEND_TO_SELF) — hiện cạnh ô người nhận, kèm nút chuyển sang thuê ô.
+  const [selfError, setSelfError] = useState('');
+
+  // Người nhận của đơn gửi hàng.
+  const [rcvPhone, setRcvPhone] = useState('');
+  const [rcvEmail, setRcvEmail] = useState('');
+  const [rcvName, setRcvName] = useState('');
+  const [sendTried, setSendTried] = useState(false);
 
   // Giá thuê và số giờ gợi ý do admin cấu hình (scope order, công khai). Chỉ để hiển thị:
   // backend luôn tự tính tiền. API lỗi ⇒ giữ mặc định của catalog.
@@ -1254,6 +1409,10 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
   const [limits, setLimits] = useState({ min: 1, max: 72 });
   // Chọn theo ngày (giờ luôn là bội của 24) như app mobile, hay theo giờ (dưới 1 ngày).
   const [byDay, setByDay] = useState(false);
+  // Đơn gửi: phí gửi đã gồm `included` giờ giữ hàng (tính từ lúc bỏ hàng), tối đa `max` giờ — mặc định
+  // như catalog backend / BusinessConfig của mobile.
+  const [sendCfg, setSendCfg] = useState({ baseFee: 15000, included: 48, max: 168, quick: [48, 72, 96, 168] });
+  const [sendHours, setSendHours] = useState(48);
   useEffect(() => {
     let alive = true;
     api.getPublicSettings('order').then(res => {
@@ -1278,14 +1437,21 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
       let max = int('app.order.rental-max-hours', 72);
       if (min > max) { min = 1; max = 72; }
       setLimits({ min, max });
-      const raw = s['app.order.rental-quick-hours'];
-      const quick = (Array.isArray(raw) ? raw : String(raw ?? '').split(','))
-        .map(Number).filter(h => Number.isInteger(h) && h >= min && h <= max);
+      const list = (raw) => (Array.isArray(raw) ? raw : String(raw ?? '').split(',')).map(Number);
+      const quick = list(s['app.order.rental-quick-hours']).filter(h => Number.isInteger(h) && h >= min && h <= max);
       if (quick.length) setHoursOptions(quick);
       // Mở màn ở chế độ theo giờ ⇒ số giờ mặc định kẹp dưới 1 ngày như mobile.
       const hourModeMax = max >= 24 ? Math.max(min, 23) : max;
       setByDay(false);
       setHours(Math.min(Math.max(int('app.order.rental-default-hours', 4), min), hourModeMax));
+      // Cùng cách đọc với BusinessConfig.fromSettings (mobile): mốc nhanh ngoài khoảng bị bỏ.
+      const baseFee = daily('app.order.send-base-fee', 15000);
+      const included = int('app.order.send-pickup-hours-limit', 48);
+      const sendMax = Math.max(included, int('app.order.send-storage-max-hours', 168));
+      let sendQuick = list(s['app.order.send-storage-quick-hours']).filter(h => Number.isInteger(h) && h >= included && h <= sendMax);
+      if (!sendQuick.length) sendQuick = [included];
+      setSendCfg({ baseFee, included, max: sendMax, quick: sendQuick });
+      setSendHours(included);
     }).catch(() => { /* giữ mặc định */ });
     return () => { alive = false; };
   }, []);
@@ -1309,75 +1475,91 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
   const HOURLY_RATE = isXl ? rates.xl : rates.standard;
   // Giá 24 giờ, kẹp về tối đa 24 × giá giờ — cùng công thức OrderRules.rentalPrice ở server.
   const DAILY_RATE = Math.min(isXl ? rates.xlDaily : rates.standardDaily, HOURLY_RATE * 24);
-  const subtotal = DAILY_RATE > 0
-    ? Math.floor(hours / 24) * DAILY_RATE + Math.min((hours % 24) * HOURLY_RATE, DAILY_RATE)
-    : hours * HOURLY_RATE;
+  // Giá từng mức giờ — để khách so sánh ngay trên nút.
+  const priceFor = (h) => (DAILY_RATE > 0
+    ? Math.floor(h / 24) * DAILY_RATE + Math.min((h % 24) * HOURLY_RATE, DAILY_RATE)
+    : h * HOURLY_RATE);
+  // Giá gửi giữ h giờ = phí gửi + phần giờ vượt mức đã gồm tính như thuê ô STANDARD
+  // (OrderRules.sendStoragePrice ở server).
+  const stdDaily = Math.min(rates.standardDaily, rates.standard * 24);
+  const stdPrice = (h) => (stdDaily > 0
+    ? Math.floor(h / 24) * stdDaily + Math.min((h % 24) * rates.standard, stdDaily)
+    : h * rates.standard);
+  const sendPriceFor = (h) => sendCfg.baseFee + stdPrice(Math.max(0, h - sendCfg.included));
+  const subtotal = isSend ? sendPriceFor(sendHours) : priceFor(hours);
 
-  // Giảm giá tính lại mỗi khi đổi số giờ; mã không còn đạt đơn tối thiểu thì báo và không trừ.
-  const promoMinOrder = Number(promoDetail?.minOrderAmount) || 0;
-  const promoBelowMin = promoApplied && promoMinOrder > 0 && subtotal < promoMinOrder;
-  useEffect(() => {
-    if (!promoApplied || !promoDetail || promoBelowMin) { setPromoDiscount(0); return; }
-    let discount = 0;
-    if (promoDetail.discountType === 'PERCENTAGE') {
-      discount = Math.round(subtotal * Number(promoDetail.discountValue) / 100);
-      if (promoDetail.maxDiscountAmount) discount = Math.min(discount, Number(promoDetail.maxDiscountAmount));
-    } else if (promoDetail.discountType === 'FIXED_AMOUNT') {
-      discount = Number(promoDetail.discountValue);
-    }
-    setPromoDiscount(Math.min(discount, subtotal));
-  }, [promoApplied, promoDetail, promoBelowMin, subtotal]);
-  const total = Math.max(0, subtotal - promoDiscount);
+  const promo = usePromo({ jwt, activeLockerId, subtotal });
+  const total = Math.max(0, subtotal - promo.discount);
+  const fmt = (p) => formatMoney(p, lang);
 
-  const handleApplyPromo = async () => {
-    const code = promoCode.trim();
-    if (!code) return;
-
-    setPromoLoading(true); setPromoError(''); setPromoApplied(false);
-    setPromoDiscount(0); setPromoDetail(null);
-
-    try {
-      // Backend trả { code, valid, reason, promotion } — trước đây đọc nhầm cả gói là voucher nên mã
-      // nào cũng hiện "đã áp dụng".
-      const res = await api.validatePromotionCode(code, jwt, activeLockerId, subtotal);
-      const result = res?.data;
-      if (res?.success && result?.valid && result.promotion) {
-        setPromoDetail(result.promotion);
-        setPromoApplied(true);
-      } else {
-        setPromoError(result?.reason || res?.message || t('order.promoInvalid'));
-      }
-    } catch (err) {
-      setPromoError(t('order.promoCheckError'));
-    }
-    setPromoLoading(false);
+  // Đổi loại đơn: tổng tiền đổi hẳn ⇒ gỡ mã giảm giá đã áp (khách áp lại), xoá lỗi cũ.
+  const changeKind = (kind) => {
+    if (kind === orderKind) return;
+    setOrderKind?.(kind);
+    promo.clear();
+    setMsg(''); setSelfError('');
   };
+
+  // Kiểm người nhận ngay khi gõ. Gửi cho chính mình (trùng số / email đăng nhập) chặn luôn ở kiosk;
+  // server vẫn kiểm lại theo tài khoản (SEND_TO_SELF) — vd đăng nhập bằng SĐT nhưng gõ email của mình.
+  const phoneOk = SEND_PHONE_RE.test(rcvPhone.trim());
+  const emailOk = SEND_EMAIL_RE.test(rcvEmail.trim());
+  const ownPhone = normalizeVnPhone(ownContact?.phone);
+  const ownEmail = String(ownContact?.email || '').trim().toLowerCase();
+  const isSelf = (Boolean(ownPhone) && phoneOk && normalizeVnPhone(rcvPhone) === ownPhone)
+    || (Boolean(ownEmail) && emailOk && rcvEmail.trim().toLowerCase() === ownEmail);
+  const sendCellOk = isSendCell(selectedBox);
+  const phoneErr = (sendTried || rcvPhone.trim().length >= 10) && !phoneOk
+    ? t(rcvPhone.trim() ? 'send.phoneInvalid' : 'send.phoneRequired') : '';
+  const emailErr = (sendTried || rcvEmail.includes('@')) && !emailOk
+    ? t(rcvEmail.trim() ? 'send.emailInvalid' : 'send.emailRequired') : '';
+  const selfText = isSelf ? t('send.selfError') : selfError;
+  const editReceiver = (setter) => (e) => { setter(e.target.value); setSelfError(''); setMsg(''); };
 
   const handleCreate = async () => {
     if (!selectedBox) { setMsg(t('order.noBox')); return; }
-    setLoading(true); setMsg('');
+    if (isSend) {
+      setSendTried(true);
+      if (!phoneOk || !emailOk || isSelf || !sendCellOk) return;
+    }
+    setLoading(true); setMsg(''); setSelfError('');
     try {
-      // Dùng POST /api/orders/rental — gateway gắn X-User-Id từ JWT
-      // → đơn hàng liên kết đúng với user, hiển thị trong "Đơn tủ" trên mobile
-      const payload = {
-        lockerId: activeLockerId,
-        boxId: selectedBox.boxId,   // LockerBoxSummary.boxId (không phải .id)
-        // Giá thuê tính theo loại ô: chỉ XL có giá riêng, còn lại tính như STANDARD.
-        cellType: selectedBox.cellType === 'XL' ? 'XL' : 'STANDARD',
-        hours: hours,
-        note: note || undefined,
-        promotionCode: (promoApplied && !promoBelowMin && promoCode.trim()) ? promoCode.trim() : undefined,
-      };
-
-      console.log('%c[ORDER] Creating RENTAL order via /api/orders/rental:', 'color:#fbbf24', payload);
-      const res = await api.createRentalOrder(jwt, payload);
+      let res;
+      if (isSend) {
+        // POST /api/orders/send — gateway gắn X-User-Id từ JWT (người gửi). Mã trong phản hồi là mã BỎ HÀNG.
+        const receiver = { phone: rcvPhone.trim(), email: rcvEmail.trim(), name: rcvName.trim() };
+        res = await api.createSendOrder(jwt, {
+          lockerId: activeLockerId,
+          boxId: selectedBox.boxId,
+          receiverPhone: receiver.phone,
+          receiverEmail: receiver.email,
+          receiverName: receiver.name || undefined,
+          note: note.trim() || undefined,
+          promotionCode: promo.usable,
+          storageHours: sendHours,
+        });
+        if (res.success && res.data) setSendReceiver?.(receiver);
+      } else {
+        // Dùng POST /api/orders/rental — gateway gắn X-User-Id từ JWT
+        // → đơn hàng liên kết đúng với user, hiển thị trong "Đơn tủ" trên mobile
+        res = await api.createRentalOrder(jwt, {
+          lockerId: activeLockerId,
+          boxId: selectedBox.boxId,   // LockerBoxSummary.boxId (không phải .id)
+          // Giá thuê tính theo loại ô: chỉ XL có giá riêng, còn lại tính như STANDARD.
+          cellType: selectedBox.cellType === 'XL' ? 'XL' : 'STANDARD',
+          hours: hours,
+          note: note || undefined,
+          promotionCode: promo.usable,
+        });
+      }
       if (res.success && res.data) {
-        console.log('%c[ORDER] ✅ Created:', 'color:#4ade80', { id: res.data.id, pin: res.data.pinCode, code: res.data.orderCode });
         setOrderId(res.data.id);
         setOrderPin(res.data.pinCode || '');
         setOrderCode(res.data.orderCode || '');
         setTotalPrice(res.data.totalPrice ?? total);
         go('payment');
+      } else if (res.code === 'SEND_TO_SELF') {
+        setSelfError(t('send.selfError'));
       } else {
         setMsg(res.data?.message || res.message || t('order.createError'));
       }
@@ -1388,108 +1570,151 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
     setLoading(false);
   };
 
-  const fmt = (p) => formatMoney(p, lang);
-  // Giá từng mức giờ, cùng công thức với `subtotal` ở trên — để khách so sánh ngay trên nút.
-  const priceFor = (h) => (DAILY_RATE > 0
-    ? Math.floor(h / 24) * DAILY_RATE + Math.min((h % 24) * HOURLY_RATE, DAILY_RATE)
-    : h * HOURLY_RATE);
-  const clearPromo = () => { setPromoCode(''); setPromoApplied(false); setPromoError(''); setPromoDiscount(0); setPromoDetail(null); };
+  const noteBlock = (
+    <div className="order-block">
+      <div className="order-block-title"><ClipboardList size={16} /> {t('order.note')} <span className="order-optional">{t('order.optional')}</span></div>
+      <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder={t(isSend ? 'send.notePlaceholder' : 'order.notePlaceholder')} />
+    </div>
+  );
+
+  const rentalForm = (
+    <>
+      {/* Số giờ thuê */}
+      <div className="order-block">
+        <div className="order-block-head">
+          <div className="order-block-title"><Clock size={16} /> {t('order.duration')}</div>
+          {maxDays >= 1 && (
+            <div className="mode-toggle" role="tablist">
+              <button className={!byDay ? 'active' : ''} onClick={() => switchMode(false)}><Clock size={15} /> {t('order.byHour')}</button>
+              <button className={byDay ? 'active' : ''} onClick={() => switchMode(true)}><CalendarDays size={15} /> {t('order.byDay')}</button>
+            </div>
+          )}
+        </div>
+
+        <div className="hour-options">
+          {(byDay ? dayQuick.map(d => d * 24) : hourQuick).map(h => (
+            <button key={h} className={`hour-option ${hours === h ? 'active' : ''}`} onClick={() => setHours(h)}>
+              <span className="hour-option-h">{byDay ? t('common.days', { n: h / 24 }) : t('common.hours', { n: h })}</span>
+              <span className="hour-option-p">{fmt(priceFor(h))}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="duration-stepper">
+          <button
+            onClick={() => (byDay ? setDays(days - 1) : setHours(clampHourMode(hours - 1)))}
+            disabled={byDay ? days <= 1 : hours <= limits.min}
+            aria-label={byDay ? t('order.lessDay') : t('order.lessHour')}><Minus size={20} /></button>
+          <div className="duration-stepper-value">
+            <strong>{byDay ? t('common.days', { n: days }) : t('common.hours', { n: hours })}</strong>
+            {byDay && <span>{t('common.hours', { n: days * 24 })}</span>}
+          </div>
+          <button
+            onClick={() => (byDay ? setDays(days + 1) : setHours(clampHourMode(hours + 1)))}
+            disabled={byDay ? days >= maxDays : hours >= maxHourMode}
+            aria-label={byDay ? t('order.moreDay') : t('order.moreHour')}><Plus size={20} /></button>
+        </div>
+        <div className="order-rate">
+          {DAILY_RATE > 0
+            ? t('order.rateWithDaily', { hourly: fmt(HOURLY_RATE), daily: fmt(DAILY_RATE) })
+            : t('order.rate', { hourly: fmt(HOURLY_RATE) })}
+        </div>
+      </div>
+
+      <div className="order-row-2">
+        {noteBlock}
+        <PromoBlock promo={promo} fmt={fmt} />
+      </div>
+    </>
+  );
+
+  const sendForm = (
+    <>
+      {!sendCellOk && (
+        <div className="promo-msg warn send-cell-warn" role="alert">
+          <AlertTriangle size={14} />
+          <span>{t('send.cellOnlyStd', { box: <strong>{t('common.boxN', { n: selectedBox?.boxNumber })}</strong> })}</span>
+        </div>
+      )}
+
+      {/* Người nhận */}
+      <div className="order-block send-receiver">
+        <div className="order-block-title"><User size={16} /> {t('send.receiver')}</div>
+        <div className="send-fields">
+          <label className="send-field">
+            <span>{t('send.phone')} <em>*</em></span>
+            <input className={`input ${phoneErr ? 'invalid' : ''}`} type="tel" inputMode="tel" maxLength={12}
+              value={rcvPhone} onChange={editReceiver(v => setRcvPhone(v.replace(/[^0-9+]/g, '')))}
+              placeholder={t('send.phonePlaceholder')} />
+            {phoneErr && <small className="send-field-err">{phoneErr}</small>}
+          </label>
+          <label className="send-field">
+            <span>{t('send.email')} <em>*</em></span>
+            <input className={`input ${emailErr ? 'invalid' : ''}`} type="email" inputMode="email" autoCapitalize="off"
+              value={rcvEmail} onChange={editReceiver(v => setRcvEmail(v.replace(/\s/g, '')))}
+              placeholder={t('send.emailPlaceholder')} />
+            {emailErr && <small className="send-field-err">{emailErr}</small>}
+          </label>
+          <label className="send-field wide">
+            <span>{t('send.name')} <span className="order-optional">{t('order.optional')}</span></span>
+            <input className="input" value={rcvName} onChange={editReceiver(setRcvName)} maxLength={100}
+              placeholder={t('send.namePlaceholder')} />
+          </label>
+        </div>
+        {selfText ? (
+          <div className="promo-msg error send-self" role="alert">
+            <AlertTriangle size={14} />
+            <span>{selfText}</span>
+            <button className="btn btn-secondary send-self-switch" onClick={() => changeKind('RENTAL')}>
+              <Package size={16} /> {t('send.switchToRental')}
+            </button>
+          </div>
+        ) : (
+          <div className="order-rate">{t('send.receiverHint')}</div>
+        )}
+      </div>
+
+      {/* Thời gian giữ hàng */}
+      <div className="order-block send-hours">
+        <div className="order-block-title"><Clock size={16} /> {t('send.storage')}</div>
+        <div className="hour-options">
+          {sendCfg.quick.map(h => (
+            <button key={h} className={`hour-option ${sendHours === h ? 'active' : ''}`} onClick={() => setSendHours(h)}>
+              <span className="hour-option-h">{t('common.hours', { n: h })}</span>
+              <span className="hour-option-p">{fmt(sendPriceFor(h))}</span>
+            </button>
+          ))}
+        </div>
+        <div className="order-rate">
+          {t('send.feeNote', { fee: fmt(sendCfg.baseFee), n: sendCfg.included })}
+        </div>
+      </div>
+
+      <div className="order-row-2">
+        {noteBlock}
+        <PromoBlock promo={promo} fmt={fmt} />
+      </div>
+    </>
+  );
+
+  const receiverLabel = rcvName.trim() || (phoneOk ? rcvPhone.trim() : '—');
 
   return (
-    <div className="screen screen-order">
-      <Header onBack={back} title={t('order.title')} />
+    <div className={`screen screen-order ${isSend ? 'order-send' : 'order-rental'}`}>
+      <Header onBack={back} title={t(isSend ? 'send.title' : 'order.title')}>
+        <OrderKindSwitch kind={orderKind} onChange={changeKind} />
+      </Header>
       <div className="order-layout">
         <section className="order-form">
-          {/* Số giờ thuê */}
-          <div className="order-block">
-            <div className="order-block-head">
-              <div className="order-block-title"><Clock size={16} /> {t('order.duration')}</div>
-              {maxDays >= 1 && (
-                <div className="mode-toggle" role="tablist">
-                  <button className={!byDay ? 'active' : ''} onClick={() => switchMode(false)}><Clock size={15} /> {t('order.byHour')}</button>
-                  <button className={byDay ? 'active' : ''} onClick={() => switchMode(true)}><CalendarDays size={15} /> {t('order.byDay')}</button>
-                </div>
-              )}
-            </div>
-
-            <div className="hour-options">
-              {(byDay ? dayQuick.map(d => d * 24) : hourQuick).map(h => (
-                <button key={h} className={`hour-option ${hours === h ? 'active' : ''}`} onClick={() => setHours(h)}>
-                  <span className="hour-option-h">{byDay ? t('common.days', { n: h / 24 }) : t('common.hours', { n: h })}</span>
-                  <span className="hour-option-p">{fmt(priceFor(h))}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="duration-stepper">
-              <button
-                onClick={() => (byDay ? setDays(days - 1) : setHours(clampHourMode(hours - 1)))}
-                disabled={byDay ? days <= 1 : hours <= limits.min}
-                aria-label={byDay ? t('order.lessDay') : t('order.lessHour')}><Minus size={20} /></button>
-              <div className="duration-stepper-value">
-                <strong>{byDay ? t('common.days', { n: days }) : t('common.hours', { n: hours })}</strong>
-                {byDay && <span>{t('common.hours', { n: days * 24 })}</span>}
-              </div>
-              <button
-                onClick={() => (byDay ? setDays(days + 1) : setHours(clampHourMode(hours + 1)))}
-                disabled={byDay ? days >= maxDays : hours >= maxHourMode}
-                aria-label={byDay ? t('order.moreDay') : t('order.moreHour')}><Plus size={20} /></button>
-            </div>
-            <div className="order-rate">
-              {DAILY_RATE > 0
-                ? t('order.rateWithDaily', { hourly: fmt(HOURLY_RATE), daily: fmt(DAILY_RATE) })
-                : t('order.rate', { hourly: fmt(HOURLY_RATE) })}
-            </div>
-          </div>
-
-          <div className="order-row-2">
-            {/* Ghi chú */}
-            <div className="order-block">
-              <div className="order-block-title"><ClipboardList size={16} /> {t('order.note')} <span className="order-optional">{t('order.optional')}</span></div>
-              <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder={t('order.notePlaceholder')} />
-            </div>
-
-            {/* Mã giảm giá */}
-            <div className="order-block">
-              <div className="order-block-title"><CreditCard size={16} /> {t('order.promo')} <span className="order-optional">{t('order.optional')}</span></div>
-              <div className="promo-row">
-                <input className="input" value={promoCode} onChange={e => {
-                  setPromoCode(e.target.value.toUpperCase());
-                  if (promoApplied || promoError) { setPromoApplied(false); setPromoError(''); setPromoDiscount(0); setPromoDetail(null); }
-                }} placeholder={t('order.promoPlaceholder')} style={{ textTransform: 'uppercase' }} disabled={promoApplied || promoLoading} />
-                {!promoApplied ? (
-                  <button className="btn btn-primary promo-btn" onClick={handleApplyPromo} disabled={!promoCode.trim() || promoLoading}>
-                    {promoLoading ? <Loader2 size={18} style={{ animation: 'spin 0.6s linear infinite' }} /> : t('order.apply')}
-                  </button>
-                ) : (
-                  <button className="btn btn-secondary promo-btn" onClick={clearPromo}>
-                    <X size={18} /> {t('order.removePromo')}
-                  </button>
-                )}
-              </div>
-              {promoError && <div className="promo-msg error"><AlertTriangle size={14} /> {promoError}</div>}
-              {promoApplied && promoDetail && (
-                <div className={`promo-msg ${promoBelowMin ? 'warn' : 'ok'}`}>
-                  <CheckCircle size={14} />
-                  <span>
-                    {t(promoBelowMin ? 'order.promoBelowMin' : 'order.promoApplied', {
-                      title: <strong>{promoDetail.title || promoDetail.name}</strong>,
-                      min: fmt(promoMinOrder),
-                      amount: fmt(promoDiscount),
-                    })}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
+          {isSend ? sendForm : rentalForm}
         </section>
 
         <aside className="order-summary">
-          <div className="order-summary-title">{t('order.summary')}</div>
+          <div className="order-summary-title">{t(isSend ? 'send.summary' : 'order.summary')}</div>
           {selectedBox && (
             <div className="order-summary-box">
               <div className="order-summary-box-icon">
-                {isXl ? <Luggage size={22} /> : <Package size={22} />}
+                {isSend ? <Send size={22} /> : isXl ? <Luggage size={22} /> : <Package size={22} />}
               </div>
               <div>
                 <div className="order-summary-box-no">{t('common.boxN', { n: selectedBox.boxNumber })}</div>
@@ -1498,18 +1723,32 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
             </div>
           )}
           <div className="order-summary-rows">
-            <div><span>{t('order.duration')}</span><strong>{byDay ? `${t('common.days', { n: days })} (${t('common.hours', { n: hours })})` : t('common.hours', { n: hours })}</strong></div>
-            <div><span>{t('order.rentFee')}</span><strong>{fmt(subtotal)}</strong></div>
-            {promoApplied && promoDiscount > 0 && (
-              <div className="discount"><span>{t('order.discount')}</span><strong>-{fmt(promoDiscount)}</strong></div>
+            {isSend ? (
+              <>
+                <div className="receiver"><span>{t('send.receiver')}</span><strong>{receiverLabel}</strong></div>
+                <div><span>{t('send.storage')}</span><strong>{t('common.hours', { n: sendHours })}</strong></div>
+                <div><span>{t('send.fee')}</span><strong>{fmt(subtotal)}</strong></div>
+              </>
+            ) : (
+              <>
+                <div><span>{t('order.duration')}</span><strong>{byDay ? `${t('common.days', { n: days })} (${t('common.hours', { n: hours })})` : t('common.hours', { n: hours })}</strong></div>
+                <div><span>{t('order.rentFee')}</span><strong>{fmt(subtotal)}</strong></div>
+              </>
+            )}
+            {promo.applied && promo.discount > 0 && (
+              <div className="discount"><span>{t('order.discount')}</span><strong>-{fmt(promo.discount)}</strong></div>
             )}
           </div>
           <div className="order-summary-total">
             <span>{t('order.total')}</span>
             <strong>{fmt(total)}</strong>
           </div>
-          <p className="order-summary-note">{t('order.startNote')}</p>
-          <Btn onClick={handleCreate} loading={loading}><ShieldCheck size={18} /> {t('order.submit')}</Btn>
+          <p className="order-summary-note">{t(isSend ? 'send.codeNote' : 'order.startNote')}</p>
+          {isSend ? (
+            <Btn onClick={handleCreate} loading={loading} disabled={!sendCellOk || isSelf}><Send size={18} /> {t('send.submit')}</Btn>
+          ) : (
+            <Btn onClick={handleCreate} loading={loading}><ShieldCheck size={18} /> {t('order.submit')}</Btn>
+          )}
           {msg && <Msg type="error" text={msg} />}
         </aside>
       </div>
@@ -1535,8 +1774,9 @@ const payErrorText = (res, fallback) => (PAY_ERROR_KEYS[res?.code] && tStatic(PA
 const SEPAY_POLL_MS = 3000;               // hỏi trạng thái đơn mỗi 3 s
 const SEPAY_WAIT_MS = 10 * 60 * 1000;     // chờ chuyển khoản tối đa 10 phút (bấm "Kiểm tra lại" để chờ tiếp)
 
-function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPrice, selectedBox, showSuccess, activeLockerId, pinContact, lockerInfo, doorWaitSec, finishSession }) {
+function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPrice, selectedBox, showSuccess, activeLockerId, pinContact, lockerInfo, doorWaitSec, finishSession, orderKind = 'RENTAL', sendReceiver }) {
   const { t, lang } = useT();
+  const isSend = orderKind === 'SEND';
   const [loading, setLoading] = useState('');
   const [msg, setMsg] = useState('');
   const [sepay, setSepay] = useState(null);                // giao dịch VietQR đang chờ: { paymentId, referenceId, amount, qrImage, qrText, payLink }
@@ -1730,6 +1970,7 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
   const boxNo = selectedBox?.boxNumber;
 
   if (dropOpened) {
+    // Đơn gửi: màn hoàn tất chỉ có mã đơn + người nhận — không có mã (mã lấy hàng chỉ người nhận có).
     return (
       <AfterOpenPanel
         nextStep="CONFIRM_DROP"
@@ -1738,9 +1979,15 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
         boxLabel={boxNo}
         showSuccess={showSuccess}
         goHome={goHome}
-        pinNotice={<PinNotice pin={orderPin} contact={pinContact} compact />}
-        successExtra={{ orderCode, orderPin, pinContact }}
-        dropDoneMessage={t('pay.dropDone')}
+        pinNotice={isSend
+          ? <SendDropNotice pin={orderPin} receiverEmail={sendReceiver?.email} compact />
+          : <PinNotice pin={orderPin} contact={pinContact} compact />}
+        successExtra={isSend
+          ? { orderCode, receiver: maskEmail(sendReceiver?.email) }
+          : { orderCode, orderPin, pinContact }}
+        dropDoneMessage={isSend
+          ? t('send.dropDone', { email: maskEmail(sendReceiver?.email) || t('send.receiverShort') })
+          : t('pay.dropDone')}
         lockerInfo={lockerInfo}
         doorWaitSec={doorWaitSec}
         onIdle={finishSession} />
@@ -1753,7 +2000,9 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
         <Header onBack={goHome} title={t('pay.title')} />
         <div style={{ maxWidth: 450, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <Msg type="success" text={t('pay.received', { order: orderCode || `#${orderId}` })} />
-          <PinNotice pin={orderPin} contact={pinContact} />
+          {isSend
+            ? <SendDropNotice pin={orderPin} receiverEmail={sendReceiver?.email} />
+            : <PinNotice pin={orderPin} contact={pinContact} />}
           {loading === 'open' ? (
             <p className="polling-status" style={{ justifyContent: 'center', fontSize: 14 }}>
               <Loader2 size={16} style={{ animation: 'spin 0.6s linear infinite' }} />{t('pay.opening', { n: boxNo })}
@@ -2408,7 +2657,7 @@ function DoorAlert({ state, n }) {
 
 function SuccessScreen({ goHome, title, msg, extra, countdown, doorState }) {
   const { t } = useT();
-  const hasCard = Boolean(extra && (extra.orderCode || extra.reportCode || extra.boxNumber || extra.orderPin));
+  const hasCard = Boolean(extra && (extra.orderCode || extra.reportCode || extra.boxNumber || extra.orderPin || extra.receiver));
   const doorBox = extra?.boxNumber;
   return (
     // Có thẻ thông tin ⇒ 2 cột (màn 1024×600 không đủ cao để xếp dọc hoạt ảnh + tiêu đề + thẻ mã + nút).
@@ -2437,6 +2686,9 @@ function SuccessScreen({ goHome, title, msg, extra, countdown, doorState }) {
           )}
           {extra.reportCode && (
             <div className="success-row"><span>{t('success.reportCode')}</span><strong>{extra.reportCode}</strong></div>
+          )}
+          {extra.receiver && (
+            <div className="success-row"><span>{t('success.receiver')}</span><strong>{extra.receiver}</strong></div>
           )}
           {extra.boxNumber && (
             <div className="success-row"><span>{(extra.boxLabel || t('success.boxOpened')).replace(/:$/, '')}</span><strong className="box">{t('common.boxHash', { n: extra.boxNumber })}</strong></div>

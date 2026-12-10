@@ -240,6 +240,30 @@ KICH_BAN: list[KichBan] = [
                lambda r: r.tung_cho_kiem and not r.cua_mo and r.o == "AVAILABLE"),
         ],
     ),
+    KichBan(
+        id="gui-tai-kiosk", nhom="Gửi hàng", thoi_gian="≈ 2 phút", nhan=["Tạo đơn tại kiosk", "Đóng cửa ngay"],
+        ten="Tạo đơn gửi ngay tại kiosk rồi bỏ hàng",
+        tom_tat="Người gửi tạo đơn gửi hàng trên kiosk (không cần app), trả tiền, bỏ hàng ⇒ người nhận có mã lấy hàng; "
+                "kiosk không hiện mã lấy hàng, không cho gửi cho chính mình (F2-G16).",
+        cua="tu-dong",
+        buoc=[
+            "Kiosk: **Gửi Đồ / Thuê Tủ** → đăng nhập bằng tài khoản **người gửi** → chạm một ô **tiêu chuẩn** Trống → "
+            "**Tiếp tục đặt tủ**.",
+            "Bấm **Gửi hàng cho người khác** ở đầu màn. Gõ email của chính mình vào ô email người nhận để thấy kiosk chặn, "
+            "rồi sửa thành SĐT + email của một tài khoản KHÁC → **Tạo đơn gửi hàng**.",
+            "Màn VietQR: bấm **Giả lập thanh toán (test)** ⇒ ô tự mở.",
+            "Ô mở ⇒ bấm **Đã bỏ hàng xong**. Cửa tự đóng sau khoảng 6 giây.",
+        ],
+        mong_doi=[
+            Tay("Gõ email / SĐT của chính mình ⇒ kiosk báo \"tài khoản của chính bạn\", nút Tạo đơn gửi hàng bị khoá"),
+            KIOSK_MAN_O,
+            Tay("Màn \"Ô Tủ #{o}\" hiện \"Mã bỏ hàng (dùng một lần)\" và email người nhận bị che một phần"),
+            Tu("Ô #{o} Đang dùng", lambda r: r.da_mo and r.o == "OCCUPIED"),
+            Tay("Màn \"Đã bỏ hàng!\" có mã đơn + người nhận, KHÔNG có mã lấy hàng"),
+            Tay("Người nhận có mã lấy hàng; người gửi không thấy mã", "Xem email / app người nhận và app người gửi."),
+            KHONG_PHIEU_O_CO_DO,
+        ],
+    ),
     # ======================= THUÊ Ô =======================
     KichBan(
         id="thue-cat-do", nhom="Thuê ô", thoi_gian="≈ 1 phút", nhan=["Đóng cửa ngay"],
