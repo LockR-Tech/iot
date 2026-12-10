@@ -326,6 +326,8 @@ details.log-wrap summary { cursor: pointer; font-size: 13px; font-weight: 700; c
 .field input, .field select, .field textarea { border: 1px solid var(--line-2); border-radius: 9px; padding: 8px 10px; background: #fff; }
 .field input:focus, .field select:focus, .field textarea:focus { outline: 3px solid rgba(8, 145, 178, .25); border-color: var(--brand-2); }
 .field small { color: var(--muted); font-size: 11.5px; }
+#tuGhiChu { color: #164e63; }
+.warn-box { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--warn-soft); border: 1px solid #fde68a; color: #78350f; font-size: 12.5px; line-height: 1.45; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .note { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); border: 1px solid #a5f3fc; color: #164e63; font-size: 12.5px; }
 .form-error { margin: 0; color: var(--bad); font-weight: 600; font-size: 13px; white-space: pre-wrap; }

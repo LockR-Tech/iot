@@ -88,8 +88,12 @@ async function hoi() {
 // ------------------------------------------------------------------ vẽ
 function ve() {
   const cfg = S.cau_hinh;
-  const tu = (S.tu_demo || []).find((t) => String(t.id) === String(cfg.locker_id));
-  $('#chipTu').textContent = `Tủ ${(tu && tu.code) || cfg.locker_id} · demo`;
+  const tu = (S.tu || []).find((t) => String(t.id) === String(cfg.locker_id));
+  const chipTu = $('#chipTu');
+  chipTu.textContent = `Tủ ${(tu && tu.code) || cfg.locker_id} · ${S.tu_tra_loi ? 'công cụ làm bộ điều khiển' : 'tủ ảo'}`;
+  chipTu.title = S.tu_tra_loi
+    ? 'Tủ này không có bộ điều khiển nào chạy: công cụ trả lời lệnh mở ô và báo cửa mở / đóng thay tủ.'
+    : 'Tủ ảo đang thử (có máy giả lập trả lời lệnh mở ô).';
   $('#chipMqtt').innerHTML = `<i class="dot ${S.mqtt ? 'on' : 'off'}"></i>Cửa ô (MQTT) ${S.mqtt ? 'đã nối' : 'chưa nối'}`;
   const k = S.kiosk || {};
   $('#chipKiosk').innerHTML = `<i class="dot ${k.chay ? 'on' : k.dang_bat ? 'wait' : 'off'}"></i>Kiosk ${k.chay ? 'đang chạy' : k.dang_bat ? 'đang bật…' : 'chưa chạy'}`;
@@ -98,6 +102,8 @@ function ve() {
   conDo.textContent = S.don_con_do;
 
   if (!daMoCaiDat && !cfg.co_mat_khau) { daMoCaiDat = true; moCaiDat(true); }
+  // Hộp Cài đặt mở trước khi danh sách tủ tải xong (lần đầu dùng) ⇒ vẽ lại ô chọn tủ khi danh sách về / đổi.
+  if ($('#hopCaiDat').open && tuDaVe !== JSON.stringify(S.tu || [])) veChonTu($('#chonTu').value || cfg.locker_id);
 
   veBanner();
   veDanhSach();
@@ -276,7 +282,7 @@ function veCotPhai(L) {
   if (!L) {
     setHTML(cot, `<div class="card welcome">
       <h3>Bắt đầu thử</h3>
-      <div class="muted">Kiosk bên cạnh chạy đúng bản trong repo, gọi API production. Công cụ chỉ dùng tủ và tài khoản demo.</div>
+      <div class="muted">Kiosk bên cạnh chạy đúng bản trong repo, gọi API production. Công cụ chỉ dùng tủ ảo (mọi tủ trừ tủ thật CAB-TU01) và tài khoản demo.</div>
       <ol>
         <li>Chọn một <b>tình huống</b> ở cột trái — công cụ tự tạo đơn, thanh toán giả lập và cấp mã.</li>
         <li>Làm theo <b>các bước</b> hiện ở đây: gõ mã trên kiosk, bấm nút như khách thật.</li>
@@ -304,6 +310,10 @@ function veCotPhai(L) {
       ${L.tien_do.map((t, i) => `<li>${i === L.tien_do.length - 1 && L.giai_doan === 'chuan-bi' ? '<span class="spinner dark"></span>' : '<span class="okc">✓</span>'} ${md(t)}</li>`).join('')}
       ${!L.tien_do.length ? '<li><span class="spinner dark"></span> Đang bắt đầu…</li>' : ''}
     </ul>${L.giai_doan === 'loi' ? `<div class="err-box" style="margin-top:8px">${esc(L.loi)}</div>` : ''}</div></div>`;
+  }
+
+  if ((L.canh_bao || []).length) {
+    html += L.canh_bao.map((c) => `<div class="warn-box">⚠ ${esc(c)}</div>`).join('');
   }
 
   html += `<div class="section"><div class="section-head"><h3>Các bước</h3></div><ol class="steps">${L.buoc.map((b) => `<li>${md(b)}</li>`).join('')}</ol></div>`;
@@ -423,7 +433,7 @@ $('#btnDonDep').addEventListener('click', async () => {
 function moCaiDat(lanDau = false) {
   const cfg = S.cau_hinh;
   const f = $('#formCaiDat');
-  $('#chonTu').innerHTML = (S.tu_demo || []).map((t) => `<option value="${t.id}" ${String(t.id) === String(cfg.locker_id) ? 'selected' : ''}>${t.code ? esc(t.code) + ' (' + t.id + ')' : t.id}</option>`).join('');
+  veChonTu(cfg.locker_id);
   f.nguoi_gui.value = cfg.nguoi_gui;
   f.nguoi_nhan.value = cfg.nguoi_nhan;
   f.ktv.value = (cfg.ktv || []).join('\n');
@@ -433,11 +443,49 @@ function moCaiDat(lanDau = false) {
   mk.placeholder = cfg.mat_khau_tu_bien_moi_truong ? 'Đang lấy từ biến môi trường LOCKR_DEMO_PASSWORD'
     : cfg.co_mat_khau ? 'Đã lưu — để trống nếu không đổi' : 'Nhập mật khẩu tài khoản demo';
   $('#caiDatGhiChu').innerHTML = (lanDau ? '<b>Lần đầu dùng:</b> nhập mật khẩu chung của tài khoản demo để công cụ tạo đơn thử. ' : '')
-    + `Cấu hình lưu ở <code>${esc(cfg.file)}</code> trên máy này. Công cụ chỉ nhận tài khoản <code>…@demo.lockr.test</code> và tủ demo.`;
+    + `Cấu hình lưu ở <code>${esc(cfg.file)}</code> trên máy này. Công cụ chỉ nhận tài khoản <code>…@demo.lockr.test</code> và tủ ảo (mọi tủ trừ tủ thật).`;
   $('#loiCaiDat').hidden = true;
   $('#ketQuaTaiKhoan').innerHTML = '';
   $('#hopCaiDat').showModal();
 }
+
+// Nhóm tủ theo mức thử được: thử trọn (nhận đơn + KTV demo) → phiếu tới KTV thật → không nhận đơn.
+const NHOM_TU = [
+  ['tron', 'Thử trọn vẹn — nhận đơn, KTV phụ trách là tài khoản demo'],
+  ['chua-biet', 'Nhận đơn — chưa biết KTV (nhập mật khẩu demo để công cụ kiểm)'],
+  ['ktv-that', 'Nhận đơn — KTV phụ trách là người thật (phiếu quên đóng cửa tới họ)'],
+  ['khong-don', 'Không nhận đơn mới — chỉ thử "Nhập mã sai"'],
+];
+function nhomTu(t) {
+  if (!t.nhan_don) return 'khong-don';
+  if (t.ktv_demo === true) return 'tron';
+  return t.ktv_demo === false ? 'ktv-that' : 'chua-biet';
+}
+function moTaTu(t) {
+  if (!t) return 'Chưa đọc được danh sách tủ — kiểm tra mạng rồi mở lại Cài đặt.';
+  const ds = [t.online ? 'Có máy giả lập trả lời lệnh mở ô.'
+    : 'Chưa có bộ điều khiển đăng ký — công cụ tự đóng vai bộ điều khiển (trả lời lệnh mở ô, báo cửa mở / đóng); thấy máy giả lập khác đang chạy cho tủ này thì công cụ nhường.'];
+  if (!t.nhan_don) ds.push(`Tủ ${t.ly_do || 'không nhận đơn mới'}: chỉ chạy được "Nhập mã sai".`);
+  else if (t.ktv_demo === false) ds.push('KTV phụ trách là người thật: phiếu "Cửa ô quên đóng" và thông báo sẽ tới họ; công cụ không hoàn tất được phiếu.');
+  return ds.join(' ');
+}
+let tuDaVe = '';
+function veChonTu(chon) {
+  const ds = S.tu || [];
+  tuDaVe = JSON.stringify(ds);
+  const nhan = (t) => `${t.code || t.id}${t.name ? ' · ' + t.name : ''} (${t.id})${t.online ? '' : ' · công cụ làm bộ điều khiển'}`;
+  let html = NHOM_TU.map(([k, ten]) => {
+    const nhom = ds.filter((t) => nhomTu(t) === k);
+    return nhom.length ? `<optgroup label="${esc(ten)}">${nhom.map((t) =>
+      `<option value="${t.id}" ${String(t.id) === String(chon) ? 'selected' : ''}>${esc(nhan(t))}</option>`).join('')}</optgroup>` : '';
+  }).join('');
+  if (!ds.some((t) => String(t.id) === String(chon))) html = `<option value="${esc(chon)}" selected>Tủ ${esc(chon)}</option>` + html;
+  $('#chonTu').innerHTML = html;
+  $('#tuGhiChu').textContent = moTaTu(ds.find((t) => String(t.id) === String(chon)));
+}
+$('#chonTu').addEventListener('change', (e) => {
+  $('#tuGhiChu').textContent = moTaTu((S.tu || []).find((t) => String(t.id) === e.target.value));
+});
 
 async function luuCaiDat() {
   const f = $('#formCaiDat');

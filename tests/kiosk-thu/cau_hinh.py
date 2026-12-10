@@ -10,13 +10,14 @@ import os
 import threading
 from pathlib import Path
 
+from cua_o import la_tu_that
 from lockr_api import la_tai_khoan_demo
 
 API_MAC_DINH = "https://api.locker-drone.tech"
 MQTT_MAC_DINH = "tcp://broker.hivemq.com:1883"
 
 MAC_DINH = {
-    "locker_id": 800011,  # tủ demo có KTV tủ phụ trách (phiếu giao thẳng người đó)
+    "locker_id": 800011,  # tủ ảo có máy giả lập trên VM và KTV demo phụ trách (phiếu giao thẳng người đó)
     "nguoi_gui": "khach.demo@demo.lockr.test",
     "nguoi_nhan": "an.dinh131@demo.lockr.test",
     "ktv": ["ktv.tu@demo.lockr.test", "ktv.tu2@demo.lockr.test",
@@ -74,6 +75,8 @@ class CauHinh:
         if "locker_id" in moi:
             try:
                 d["locker_id"] = int(moi["locker_id"])
+                if la_tu_that(d["locker_id"]):
+                    loi.append(f"Tủ {d['locker_id']} là TỦ THẬT — công cụ chỉ dùng tủ ảo")
             except (TypeError, ValueError):
                 loi.append("Mã tủ phải là số")
         for k in ("nguoi_gui", "nguoi_nhan"):

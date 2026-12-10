@@ -42,6 +42,21 @@ KIEU = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
 
+def khoi_dong_phien(phien):
+    """Đọc danh sách tủ, chọn chế độ của tủ đang cài (có / không đóng vai bộ điều khiển), tìm ô kẹt "cửa mở"."""
+    phien.doc_cac_tu()
+    try:
+        phien.chon_tu_theo_api(phien.cfg.get("locker_id"))
+    except ValueError as e:
+        phien.ghi(f"{e} — bấm ⚙ Cài đặt để chọn tủ khác.", "loi")
+        return
+    if phien.cua.tu_tra_loi:
+        phien.ghi("Tủ đang chọn chưa có bộ điều khiển đăng ký — công cụ trả lời lệnh mở ô thay tủ (thấy máy giả "
+                  "lập khác của tủ này thì nhường).")
+    time.sleep(3)
+    phien.tim_o_ket()
+
+
 def cong_mo(cong: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.create_connection((host, cong), timeout=0.5):
@@ -167,14 +182,25 @@ def tao_handler(phien: PhienThu, kiosk: Kiosk, cong: int):
             self.wfile.write(raw)
 
         def do_POST(self):
+            # Đọc hết thân yêu cầu TRƯỚC khi trả lời (kể cả khi từ chối): trả lời lúc còn dữ liệu chưa đọc thì
+            # Windows ngắt kết nối (WinError 10053) thay vì gửi trả lời.
+            try:
+                do_dai = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                do_dai = -1
+            if not 0 <= do_dai <= 1_000_000:
+                self.close_connection = True
+                return self._json({"loi": "Yêu cầu không hợp lệ"}, 400)
+            raw = self.rfile.read(do_dai) if do_dai else b""
             # Chỉ nhận JSON từ chính trang này: trang web khác không gửi được (chặn CSRF / DNS rebinding).
             if not self._host_ok() or "application/json" not in (self.headers.get("Content-Type") or ""):
                 return self._json({"loi": "Yêu cầu không hợp lệ"}, 403)
             try:
-                do_dai = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(do_dai) or b"{}") if do_dai else {}
+                body = json.loads(raw or b"{}")
             except ValueError:
                 return self._json({"loi": "JSON hỏng"}, 400)
+            if not isinstance(body, dict):
+                return self._json({"loi": "Thân yêu cầu phải là một đối tượng JSON"}, 400)
             try:
                 return self._json(self._xu_ly(self.path.split("?", 1)[0], body))
             except (ValueError, ApiError) as e:
@@ -239,8 +265,7 @@ def main():
 
     if not args.khong_kiosk:
         threading.Thread(target=kiosk.bat, daemon=True).start()
-    threading.Thread(target=lambda: (phien.ma_tu(phien.cfg.get("locker_id")), time.sleep(3),
-                                     phien.tim_o_ket(), phien.doc_ma_cac_tu()), daemon=True).start()
+    threading.Thread(target=khoi_dong_phien, args=(phien,), daemon=True).start()
 
     print()
     print("  ┌──────────────────────────────────────────────────────────┐")

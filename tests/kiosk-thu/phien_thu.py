@@ -10,7 +10,7 @@ import time
 import traceback
 
 from cau_hinh import CauHinh
-from cua_o import TU_DEMO, CuaO, la_tu_demo
+from cua_o import CuaO, kiem_tu, la_tu_that
 from kich_ban import KICH_BAN, KichBan, kiem_hop_le, tim
 from lockr_api import Api, ApiError, TaiKhoan
 
@@ -29,6 +29,11 @@ TEN_O = {
     "AVAILABLE": "Trống", "RESERVED": "Đã giữ chỗ", "OCCUPIED": "Đang dùng", "PENDING_CHECK": "Chờ KTV kiểm tra",
     "FAULT": "Hỏng", "OUT_OF_SERVICE": "Ngưng dùng", "MAINTENANCE": "Bảo trì",
 }
+LY_DO_KHONG_NHAN_DON = {"MAINTENANCE": "đang bảo trì / ngừng hoạt động", "INSTALLING": "đang lắp đặt",
+                       "NO_TECHNICIAN": "chưa có KTV phụ trách"}
+CANH_BAO_KTV_THAT = ("KTV phụ trách tủ này KHÔNG phải tài khoản KTV demo trong ⚙ Cài đặt: phiếu \"Cửa ô quên đóng\" "
+                     "và thông báo sẽ tới KTV đó (người thật). Công cụ không thấy và không hoàn tất được phiếu nên các "
+                     "mục kiểm về phiếu sẽ trượt. Muốn thử trọn phần KTV, chọn tủ có nhãn \"KTV demo\".")
 TEN_PHIEU = {"OPEN": "Chờ KTV nhận", "IN_PROGRESS": "KTV đang xử lý", "RESOLVED": "Đã hoàn tất",
              "CLOSED": "Đã đóng", "REJECTED": "Từ chối"}
 
@@ -146,6 +151,7 @@ class Luot:
         self.cua_layout = None
         self.phieu: dict | None = None
         self.phieu_ktv = ""             # email KTV thấy phiếu
+        self.canh_bao: list[str] = []   # điều người thử cần biết trước khi làm (VD phiếu tới KTV thật)
         self.phieu_xong = False
         self.phieu_ids_truoc: set | None = None
         self.tb_truoc: dict[str, set] = {}  # id thông báo đã có lúc bắt đầu (id dữ liệu demo seed cao hơn id mới)
@@ -177,7 +183,9 @@ class PhienThu:
         self.phieu_da_tao: list[dict] = []  # {id, ktv} — phiếu "Cửa ô quên đóng" các lượt thử đã gây ra
         self._o_vua_don: dict = {}          # box_id → lúc công cụ vừa mở ô đó để dọn (cửa còn đang đóng dần)
         self.o_ket: list[dict] = []        # ô tủ đang chọn kẹt "cửa mở" lúc mở công cụ
-        self._ma_tu: dict[int, str] = {}   # id tủ demo → mã tủ (đọc từ API)
+        self._ma_tu: dict[int, str] = {}   # id tủ → mã tủ (đọc từ API)
+        self.ds_tu: list[dict] = []        # tủ ảo cho ⚙ Cài đặt (mọi tủ trừ tủ thật), đọc từ API
+        self._id_ktv: set[int] = set()     # mã người dùng của các tài khoản KTV demo trong cài đặt
         loi = kiem_hop_le()
         if loi:
             self.ghi("Khai báo tình huống lỗi: " + "; ".join(loi), "loi")
@@ -215,17 +223,32 @@ class PhienThu:
         return tk
 
     def doi_cau_hinh(self, moi: dict) -> list[str]:
+        doi_tu = "locker_id" in moi and str(moi["locker_id"]) != str(self.cfg.get("locker_id"))
+        if doi_tu:
+            try:
+                kiem_tu(moi["locker_id"], next((t["code"] for t in self.ds_tu
+                                                if str(t["id"]) == str(moi["locker_id"])), None))
+            except ValueError as e:
+                return [str(e)]
+            if self.don_da_tao or self.phieu_da_tao:
+                # Dọn ở tủ cũ trước khi đổi: công cụ có thể đang đóng vai bộ điều khiển của tủ cũ.
+                self.ghi("Đổi tủ — dọn đơn / phiếu thử còn dở ở tủ cũ trước.")
+                for k in self.don_dep():
+                    self.ghi(k)
         loi = self.cfg.cap_nhat(moi)
         if loi:
             return loi
         with self._lock:
             self._tk.clear()  # mật khẩu / tài khoản có thể đã đổi
+            self._id_ktv = set()
         if "locker_id" in moi:
             try:
-                self.cua.chon_tu(self.cfg.get("locker_id"))
+                self.chon_tu_theo_api(self.cfg.get("locker_id"))
             except ValueError as e:
                 return [str(e)]
         self.ghi("Đã lưu cài đặt.", "thanh-cong")
+        if moi.get("mat_khau") or "ktv" in moi:
+            threading.Thread(target=self.doc_cac_tu, daemon=True).start()  # nhãn "KTV demo" cần đăng nhập KTV
         return []
 
     def thu_dang_nhap(self) -> list[dict]:
@@ -317,6 +340,8 @@ class PhienThu:
                     and c.get("active") is not False
                     and not c.get("doorOpen")
                     and str(c.get("hwState") or "").upper() != "OPEN"]
+        if not any(str(c.get("cellType") or "").upper() == "STANDARD" for c in cells):
+            raise LoiChuanBi("Tủ này không có ô THƯỜNG nào (chỉ có ô drone / ô lớn) — chọn tủ khác trong ⚙ Cài đặt.")
         if not ung_vien:
             raise LoiChuanBi("Tủ không còn ô THƯỜNG nào trống và đang đóng cửa. Bấm \"Dọn đơn thử\", hoặc nhờ KTV "
                              "hoàn tất các phiếu \"Cửa ô quên đóng\" còn mở, rồi chạy lại.")
@@ -324,18 +349,26 @@ class PhienThu:
 
     def _chuan_bi(self, luot: Luot):
         kb = luot.kb
-        locker_id = self.cfg.get("locker_id")
-        if not la_tu_demo(locker_id):
-            raise LoiChuanBi(f"Tủ {locker_id} không phải tủ demo (chỉ dùng 800001–800012).")
-        luot.locker_id = int(locker_id)
-        luot.locker_code = self.ma_tu(luot.locker_id)
-        self.cua.chon_tu(luot.locker_id)
+        try:
+            luot.locker_id = kiem_tu(self.cfg.get("locker_id"))
+            so_do = self.chon_tu_theo_api(luot.locker_id)
+        except ValueError as e:
+            raise LoiChuanBi(str(e)) from None
+        luot.locker_code = so_do.get("code") or self.ma_tu(luot.locker_id)
+        ten_tu = luot.locker_code or str(luot.locker_id)
+        if self.cua.tu_tra_loi:
+            self._tien_do(luot, f"Tủ {ten_tu} chưa có bộ điều khiển nào trả lời — công cụ đóng vai bộ điều khiển "
+                                "(trả lời lệnh mở ô, báo cửa mở rồi đóng).")
+        else:
+            self._tien_do(luot, f"Tủ {ten_tu} đang có máy giả lập trả lời lệnh mở ô — công cụ chỉ giữ cửa khi cần.")
         luot.moc = self._doc_moc()
         self._tien_do(luot, f"Mốc \"Báo cửa ô quên đóng sau\" hiện là {dinh_dang_giay(luot.moc)}.")
-        so_do = self.api.so_do_tu(luot.locker_id)
-        luot.locker_code = so_do.get("code") or luot.locker_code
-        if so_do.get("online") is False:
-            raise LoiChuanBi(f"Tủ {luot.locker_code} đang mất kết nối — máy giả lập tủ demo trên VM có thể đang tắt.")
+        if kb.nut_ktv and self.ktv_tu_la_demo(luot.locker_id) is False:
+            luot.canh_bao.append(CANH_BAO_KTV_THAT)
+            self.ghi("⚠ " + CANH_BAO_KTV_THAT, "canh-bao")
+        if kb.chuan_bi != "khong" and so_do.get("acceptingOrders") is False:
+            ly_do = LY_DO_KHONG_NHAN_DON.get(str(so_do.get("orderPauseReason") or "").upper(), "không nhận đơn mới")
+            raise LoiChuanBi(f"Tủ {ten_tu} {ly_do} nên không tạo được đơn thử — chọn tủ khác trong ⚙ Cài đặt.")
 
         if kb.chuan_bi == "khong":
             luot.ma["ma_sai"] = self.ma_sai()
@@ -687,7 +720,7 @@ class PhienThu:
         raise ValueError(f"Không rõ thao tác cửa {viec}")
 
     def ma_tu(self, locker_id: int) -> str:
-        """Mã tủ demo (VD HCM-…) — đọc sơ đồ tủ một lần rồi nhớ."""
+        """Mã tủ (in trên tủ, hiện trên kiosk) — đọc sơ đồ tủ một lần rồi nhớ."""
         locker_id = int(locker_id)
         if locker_id not in self._ma_tu:
             try:
@@ -698,9 +731,73 @@ class PhienThu:
                 self._ma_tu[locker_id] = ma
         return self._ma_tu.get(locker_id, "")
 
-    def doc_ma_cac_tu(self):
-        for i in TU_DEMO:
-            self.ma_tu(i)
+    def chon_tu_theo_api(self, locker_id) -> dict:
+        """Theo dõi tủ `locker_id`; công cụ đóng vai bộ điều khiển khi tủ không có bộ điều khiển nào đang chạy.
+
+        Tủ "Hoạt động" (online) = có máy trả lời lệnh mở (máy giả lập VM / Pi) ⇒ công cụ không trả lời, chỉ giữ cửa.
+        Trả sơ đồ tủ vừa đọc. Tủ thật ⇒ ValueError.
+        """
+        locker_id = kiem_tu(locker_id)
+        try:
+            so_do = self.api.so_do_tu(locker_id) or {}
+        except ApiError as e:
+            raise ValueError(f"Không đọc được tủ {locker_id}: {e.message}") from None
+        ma = so_do.get("code") or ""
+        if ma:
+            self._ma_tu[locker_id] = ma
+        self.cua.chon_tu(locker_id, ma, tu_tra_loi=so_do.get("online") is not True)
+        return so_do
+
+    def _ids_ktv_demo(self) -> set[int]:
+        """Mã người dùng các tài khoản KTV demo trong cài đặt (rỗng khi chưa có mật khẩu / chưa đăng nhập được)."""
+        if self._id_ktv or not self.cfg.mat_khau():
+            return set(self._id_ktv)
+        ids = set()
+        for email in self.cfg.get("ktv"):
+            try:
+                uid = self.tai_khoan(email).user_id
+            except ApiError:
+                continue
+            if uid is not None:
+                ids.add(int(uid))
+        with self._lock:
+            self._id_ktv = ids
+        return set(ids)
+
+    def ktv_tu_la_demo(self, locker_id) -> bool | None:
+        """KTV phụ trách tủ có phải một tài khoản KTV demo trong cài đặt không (None = không biết)."""
+        tu = next((t for t in self.ds_tu if str(t["id"]) == str(locker_id)), None)
+        if tu is None:
+            self.doc_cac_tu()
+            tu = next((t for t in self.ds_tu if str(t["id"]) == str(locker_id)), None)
+        return None if tu is None else tu.get("ktv_demo")
+
+    def doc_cac_tu(self) -> list[dict]:
+        """Danh sách tủ cho ⚙ Cài đặt: mọi tủ trừ tủ thật, kèm trạng thái để người thử chọn."""
+        try:
+            ds = self.api.ds_tu() or []
+        except ApiError as e:
+            self.ghi(f"Chưa đọc được danh sách tủ ({e.message}).", "canh-bao")
+            return list(self.ds_tu)
+        ktv = self._ids_ktv_demo()
+        out = []
+        for t in ds:
+            if not isinstance(t, dict) or t.get("id") is None or la_tu_that(t.get("id"), t.get("code")):
+                continue
+            ktv_tu = t.get("assignedTechnicianId")
+            out.append({
+                "id": int(t["id"]), "code": t.get("code") or "", "name": t.get("name") or "",
+                "status": t.get("status") or "", "nhan_don": t.get("acceptingOrders") is not False,
+                "ly_do": LY_DO_KHONG_NHAN_DON.get(str(t.get("orderPauseReason") or "").upper(), ""),
+                "online": t.get("online") is True,
+                "ktv_demo": (int(ktv_tu) in ktv) if (ktv and ktv_tu is not None) else None,
+            })
+            if t.get("code"):
+                self._ma_tu[int(t["id"])] = t["code"]
+        out.sort(key=lambda x: (not x["nhan_don"], x["ktv_demo"] is not True, not x["online"], x["code"] or ""))
+        with self._lock:
+            self.ds_tu = out
+        return list(out)
 
     def tim_o_ket(self) -> list[dict]:
         """Ô của tủ đang chọn mà máy chủ còn ghi "cửa mở" trong khi công cụ không giữ — thường do lần trước tắt ngang."""
@@ -726,7 +823,9 @@ class PhienThu:
                 tk = self.tai_khoan(email)
                 if tk.user_id == giao_cho:
                     return tk, p
-            raise ValueError(f"Phiếu đang giao cho KTV khác (mã người dùng {giao_cho}) — thêm tài khoản đó vào ⚙ Cài đặt.")
+            raise ValueError(f"Phiếu đang giao cho KTV phụ trách tủ (mã người dùng {giao_cho}) — không phải tài khoản "
+                             "KTV demo trong ⚙ Cài đặt nên công cụ không hoàn tất thay được. Người đó tự xử lý trong "
+                             "app KTV, hoặc chọn tủ có nhãn \"KTV demo\".")
         tk = self.tai_khoan(email_thay or self.cfg.get("ktv")[0])
         return tk, (tk.nhan_phieu(p["id"]) or p)
 
@@ -876,13 +975,14 @@ class PhienThu:
             "kich_ban": [self._kb_json(k) for k in KICH_BAN],
         }
         locker_id = cfg["locker_id"]
-        if la_tu_demo(locker_id):
-            ma = self._ma_tu.get(int(locker_id))
+        ma = self._ma_tu.get(locker_id) if isinstance(locker_id, int) else None
+        if isinstance(locker_id, int) and not la_tu_that(locker_id, ma):
             if ma:
                 out["kiosk_url"] = f"http://127.0.0.1:3002/?lockerId={locker_id}&lockerCode={ma}"
             else:
-                threading.Thread(target=self.ma_tu, args=(int(locker_id),), daemon=True).start()
-        out["tu_demo"] = [{"id": i, "code": self._ma_tu.get(i, "")} for i in TU_DEMO]
+                threading.Thread(target=self.ma_tu, args=(locker_id,), daemon=True).start()
+        out["tu"] = list(self.ds_tu)
+        out["tu_tra_loi"] = bool(getattr(self.cua, "tu_tra_loi", False))
         if luot is None:
             return out
         r = self.nhin(luot)
@@ -908,6 +1008,7 @@ class PhienThu:
                        "ten_status": TEN_PHIEU.get(phieu.get("status"), phieu.get("status")),
                        "ktv": luot.phieu_ktv} if phieu else None),
             "phieu_xong": luot.phieu_xong, "kh_tb": len(luot.kh_tb), "ktv_tb": len(luot.ktv_tb),
+            "canh_bao": list(luot.canh_bao),
             "chan_khi_cua_mo": luot.chan_khi_cua_mo,
             "buoc": [self.dien(luot, b) for b in kb.buoc],
             "nut_ktv": kb.nut_ktv,

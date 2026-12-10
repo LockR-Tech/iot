@@ -88,10 +88,106 @@ class CuaOTest(unittest.TestCase):
         self.cua.chon_tu(800011)
         self.xem = FakeClient.tat_ca[0]
 
-    def test_chi_nhan_tu_demo(self):
-        for sai in (1, 7, 800013, "abc", None):
+    def test_chan_tu_that_nhan_moi_tu_ao(self):
+        for sai in (7, "7", 0, -3, "abc", None):
             with self.assertRaises(ValueError):
                 self.cua.chon_tu(sai)
+        with self.assertRaises(ValueError, msg="tủ thật nhận ra cả theo mã tủ"):
+            self.cua.chon_tu(12345, "cab-tu01")
+        for dung in (1, 4, 6, 800011, 800013):
+            self.cua.chon_tu(dung)
+            self.assertEqual(self.cua.locker_id, dung)
+
+    def _cho(self, dieu_kien, giay=3):
+        han = time.time() + giay
+        while time.time() < han and not dieu_kien():
+            time.sleep(0.02)
+        return dieu_kien()
+
+    def _dong_vai(self):
+        for ten, gt in (("TRE_MO_GIAY", 0), ("TU_DONG_SAU_GIAY", 0.2)):
+            p = mock.patch.object(cua_o, ten, gt)
+            p.start()
+            self.addCleanup(p.stop)
+        self.cua.chon_tu(4, "CAB-A", tu_tra_loi=True)
+        self.assertTrue(self.cua.tu_tra_loi)
+
+    @staticmethod
+    def lenh_mo(locker, slot, cmd="c1"):
+        return _Msg(f"cabinet/{locker}/command/open", json.dumps({"commandId": cmd, "boxId": 55, "slotIndex": slot}))
+
+    def test_tu_co_may_gia_lap_thi_khong_tra_loi_lenh(self):
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(800011, 2))
+        time.sleep(0.2)
+        self.assertEqual(self.xem.gui, [])
+
+    def test_dong_vai_bo_dieu_khien_mo_roi_tu_dong(self):
+        self._dong_vai()
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 2))
+        self.assertTrue(self._cho(lambda: len(self.xem.gui) >= 3), self.xem.gui)
+        (t_kq, kq), (t_mo, mo), (t_dong, dong) = self.xem.gui[:3]
+        self.assertEqual((t_kq, kq["commandId"], kq["status"], kq["hwState"]),
+                         ("cabinet/4/command/open/result", "c1", "SUCCESS", "OPEN"))
+        self.assertEqual((t_mo, mo["hwState"]), ("cabinet/4/locker/2/status", "OPEN"))
+        self.assertEqual((t_dong, dong["hwState"]), ("cabinet/4/locker/2/status", "CLOSED"))
+        # Tin cửa đóng vai tủ quay về được tính là tin của TỦ (không phải "công cụ giữ cửa").
+        self.cua._khi_co_tin(self.xem, None, _Msg(t_mo, json.dumps(mo)))
+        self.assertEqual(self.cua.trang_thai_o(2)["nguon"], "tu")
+
+    def test_dong_vai_dang_giu_cua_thi_khong_bao_dong(self):
+        self._dong_vai()
+        self.cua.giu(2, 55)
+        giu = FakeClient.tat_ca[-1]
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 2))
+        self.assertTrue(self._cho(lambda: len(self.xem.gui) >= 2))
+        self.cua._khi_co_tin(self.xem, None, _Msg("cabinet/4/locker/2/status", json.dumps(self.xem.gui[1][1])))
+        self.assertTrue(self.cua.giu_o(2), "tin mở của tủ làm công cụ bắt đầu giữ cửa")
+        time.sleep(0.4)
+        self.assertEqual([p["hwState"] for _, p in self.xem.gui[1:]], ["OPEN"], "đang giữ thì không tự báo đóng")
+        self.assertTrue(self.cua.tha(dong=True))
+        self.assertEqual(giu.gui[-1][1]["hwState"], "CLOSED")
+
+    def test_thoi_dong_vai_khi_co_bo_dieu_khien_khac(self):
+        self._dong_vai()
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 2))
+        self.assertTrue(self._cho(lambda: len(self.xem.gui) >= 1))
+        topic, _ = self.xem.gui[0]
+        self.cua._khi_co_tin(self.xem, None, _Msg(topic, self.xem.payload_cuoi if len(self.xem.gui) == 1
+                                                  else json.dumps(self.xem.gui[0][1])))
+        self.cua._khi_co_tin(self.xem, None, _Msg(topic, self.cua._kq_minh[-1]))  # tin của mình quay về (2 lần)
+        self.cua._khi_co_tin(self.xem, None, _Msg(topic, self.cua._kq_minh[-1]))
+        self.assertTrue(self.cua.tu_tra_loi, "tin trả lời của chính công cụ không tính")
+        self.cua._khi_co_tin(self.xem, None, _Msg("cabinet/4/command/open/result",
+                                                  json.dumps({"commandId": "c1", "status": "SUCCESS"})))
+        self.assertFalse(self.cua.tu_tra_loi, "bộ điều khiển khác trả lời ⇒ thôi đóng vai")
+        so = len(self.xem.gui)
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 3, "c2"))
+        time.sleep(0.3)
+        self.assertEqual(len(self.xem.gui), so)
+
+    def test_nhuong_khi_thay_heartbeat_roi_tra_loi_lai_khi_im(self):
+        self._dong_vai()
+        self.cua._khi_co_tin(self.xem, None, _Msg("cabinet/4/heartbeat", json.dumps({"status": "ONLINE"})))
+        self.assertFalse(self.cua.tu_tra_loi, "có máy giả lập khác (heartbeat không MAC) ⇒ nhường")
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 2))
+        time.sleep(0.2)
+        self.assertEqual(self.xem.gui, [])
+        self.cua._khac_luc -= cua_o.KHAC_IM_GIAY + 1  # máy kia im đủ lâu
+        self.assertTrue(self.cua.tu_tra_loi)
+        self.cua._khi_co_tin(self.xem, None, self.lenh_mo(4, 2, "c3"))
+        self.assertTrue(self._cho(lambda: len(self.xem.gui) >= 1))
+        self.assertEqual(self.xem.gui[0][1]["commandId"], "c3")
+        self.assertTrue(any("trở lại" in x for x in self.log))
+
+    def test_heartbeat_tu_khac_khong_tinh(self):
+        self._dong_vai()
+        self.cua._khi_co_tin(self.xem, None, _Msg("cabinet/800011/heartbeat", json.dumps({"status": "ONLINE"})))
+        self.assertTrue(self.cua.tu_tra_loi)
+
+    def test_doi_tu_thi_thoi_dong_vai(self):
+        self._dong_vai()
+        self.cua.chon_tu(800011)
+        self.assertFalse(self.cua.tu_tra_loi)
 
     def test_giu_cua_bao_lai_mo_khi_may_gia_lap_dong(self):
         self.cua.giu(5, 99)
@@ -270,6 +366,12 @@ class CauHinhTest(unittest.TestCase):
         self.addCleanup(env.stop)
         os.environ.pop("LOCKR_DEMO_PASSWORD", None)
 
+    def test_tu_choi_tu_that(self):
+        cfg = CauHinh(self.path)
+        self.assertTrue(cfg.cap_nhat({"locker_id": 7}))
+        self.assertEqual(cfg.cap_nhat({"locker_id": 4}), [])
+        self.assertEqual(cfg.get("locker_id"), 4)
+
     def test_tu_choi_tai_khoan_that_va_tu_gui(self):
         cfg = CauHinh(self.path)
         self.assertTrue(cfg.cap_nhat({"nguoi_gui": "ai.do@gmail.com"}))
@@ -290,10 +392,13 @@ class CauHinhTest(unittest.TestCase):
 
 class _CuaGia:
     ket_noi = True
+    tu_tra_loi = False
+    locker_id = None
 
-    def chon_tu(self, locker_id):
-        if not cua_o.la_tu_demo(locker_id):
-            raise ValueError("không phải tủ demo")
+    def chon_tu(self, locker_id, ma=None, tu_tra_loi=None):
+        self.locker_id = cua_o.kiem_tu(locker_id, ma)
+        if tu_tra_loi is not None:
+            self.tu_tra_loi = tu_tra_loi
 
     def su_kien(self, slot, sau): return []
     def giu_o(self, slot): return False
@@ -326,6 +431,8 @@ class PhienThuTest(unittest.TestCase):
         from phien_thu import LoiChuanBi
         with self.assertRaises(LoiChuanBi):
             self.phien._chon_o({"cells": [{"id": 5, "boxNumber": 5, "cellType": "STANDARD", "status": "PENDING_CHECK"}]})
+        with self.assertRaisesRegex(LoiChuanBi, "không có ô THƯỜNG nào"):
+            self.phien._chon_o({"cells": [{"id": 1, "boxNumber": 1, "cellType": "DRONE", "status": "AVAILABLE"}]})
 
     def test_thong_bao_moi_co_id_thap_hon_du_lieu_seed_van_duoc_tinh(self):
         # Thông báo demo seed có id ~902000, thông báo thật mới tạo id ~26000: không so theo "id lớn nhất".
@@ -345,6 +452,63 @@ class PhienThuTest(unittest.TestCase):
             self.phien._cap_nhat_tb(luot)
         self.assertEqual([t["id"] for t in luot.kh_tb], [26170])
         self.assertEqual([t["id"] for t in luot.ktv_tb], [26168], "chỉ thông báo gắn đúng phiếu của lượt này")
+
+    def test_danh_sach_tu_bo_tu_that_va_xep_theo_muc_thu_duoc(self):
+        self.phien._id_ktv = {800011}
+        self.phien.api.ds_tu.return_value = [
+            {"id": 7, "code": "CAB-TU01", "acceptingOrders": True, "online": False, "assignedTechnicianId": 17},
+            {"id": 99, "code": "cab-tu01", "acceptingOrders": True},  # tủ thật tạo lại với id khác
+            {"id": 3, "code": "CAB-B", "acceptingOrders": False, "orderPauseReason": "MAINTENANCE",
+             "assignedTechnicianId": 800011},
+            {"id": 6, "code": "CAB-C", "acceptingOrders": True, "online": None, "assignedTechnicianId": 17},
+            {"id": 4, "code": "CAB-A", "acceptingOrders": True, "online": None, "assignedTechnicianId": 800011},
+            {"id": 800011, "code": "TU-1", "acceptingOrders": True, "online": True, "assignedTechnicianId": 800011},
+        ]
+        ds = self.phien.doc_cac_tu()
+        self.assertEqual([t["id"] for t in ds], [800011, 4, 6, 3])
+        self.assertEqual([t["ktv_demo"] for t in ds], [True, True, False, True])
+        self.assertEqual(ds[-1]["ly_do"], "đang bảo trì / ngừng hoạt động")
+        self.assertIs(self.phien.ktv_tu_la_demo(6), False)
+        self.assertEqual([t["id"] for t in self.phien.trang_thai()["tu"]], [800011, 4, 6, 3])
+
+    def test_dong_vai_bo_dieu_khien_khi_tu_khong_online(self):
+        self.phien.api.so_do_tu.return_value = {"code": "CAB-A", "online": None}
+        self.phien.chon_tu_theo_api(4)
+        self.assertTrue(self.phien.cua.tu_tra_loi)
+        self.phien.api.so_do_tu.return_value = {"code": "TU-1", "online": True}
+        self.phien.chon_tu_theo_api(800011)
+        self.assertFalse(self.phien.cua.tu_tra_loi)
+        self.phien.api.so_do_tu.return_value = {"code": "CAB-TU01", "online": False}
+        with self.assertRaises(ValueError):
+            self.phien.chon_tu_theo_api(55)  # mã tủ thật ⇒ từ chối dù id khác
+        with self.assertRaises(ValueError):
+            self.phien.chon_tu_theo_api(7)
+
+    def _chuan_bi_toi_mat_khau(self, kb_id, ktv_demo, nhan_don=True):
+        from phien_thu import LoiChuanBi, Luot
+        self.phien.cfg.cap_nhat({"locker_id": 6})
+        self.phien.ds_tu = [{"id": 6, "code": "L6", "ktv_demo": ktv_demo, "nhan_don": nhan_don}]
+        self.phien.api.cai_dat_cong_khai.return_value = {}
+        self.phien.api.so_do_tu.return_value = {"code": "L6", "online": None, "acceptingOrders": nhan_don,
+                                                "orderPauseReason": None if nhan_don else "MAINTENANCE"}
+        luot = Luot(kich_ban.tim(kb_id), 1)
+        with self.assertRaises(LoiChuanBi) as loi:
+            self.phien._chuan_bi(luot)  # chưa có mật khẩu demo ⇒ dừng trước khi tạo đơn
+        return luot, str(loi.exception)
+
+    def test_canh_bao_khi_ktv_phu_trach_la_nguoi_that(self):
+        luot, _ = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_demo=False)
+        self.assertEqual(len(luot.canh_bao), 1)
+        self.assertIn("người thật", luot.canh_bao[0])
+        self.assertTrue(self.phien.cua.tu_tra_loi, "tủ không online ⇒ công cụ đóng vai bộ điều khiển")
+        luot, _ = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_demo=True)
+        self.assertEqual(luot.canh_bao, [])
+        luot, _ = self._chuan_bi_toi_mat_khau("lay-dong-ngay", ktv_demo=False)
+        self.assertEqual(luot.canh_bao, [], "không có phiếu thì không cần cảnh báo")
+
+    def test_tu_khong_nhan_don_bao_ro_ly_do(self):
+        _, loi = self._chuan_bi_toi_mat_khau("lay-dong-ngay", ktv_demo=True, nhan_don=False)
+        self.assertIn("bảo trì", loi)
 
     def test_trang_thai_khong_lo_mat_khau(self):
         self.phien.cfg.cap_nhat({"mat_khau": "bi-mat"})

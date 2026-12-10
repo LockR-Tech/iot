@@ -29,10 +29,28 @@ Muốn tắt: đóng cửa sổ dòng lệnh hoặc bấm `Ctrl+C`. Cửa ô đa
 
 ## An toàn
 
-- Kiosk và công cụ gọi **API production**. Mọi thao tác đi bằng tài khoản `…@demo.lockr.test` trên **tủ demo 800001–800012**. Tủ demo do máy giả lập trên VM chạy: mở ô là giả lập, không có cửa thật nào bật ra.
-- Công cụ **từ chối** tài khoản không phải demo và tủ không phải demo. Không bao giờ dùng CAB-TU01 hay `LOCKER_ID=1`.
+- Kiosk và công cụ gọi **API production**. Mọi thao tác đi bằng tài khoản `…@demo.lockr.test`.
+- Mọi tủ trên hệ thống là **tủ ảo**, trừ **tủ thật CAB-TU01**. Công cụ **từ chối** tủ thật (theo cả id lẫn mã tủ) và tài khoản không phải demo. Mở ô ở tủ ảo là giả lập, không có cửa thật nào bật ra. Lắp thêm tủ thật ⇒ thêm vào `TU_THAT` trong `cua_o.py`.
+- Không bao giờ đặt `LOCKER_ID=1` trên Pi.
 - Đơn thử có ghi chú `[Thử kiosk] …`.
 - Bảng điều khiển chỉ nghe trên `127.0.0.1`, máy khác trong mạng không vào được.
+
+## Chọn tủ
+
+Trong **Cài đặt**, ô chọn tủ chia nhóm theo mức thử được:
+
+| Nhóm | Ý nghĩa |
+|---|---|
+| **Thử trọn vẹn** | Tủ nhận đơn, KTV phụ trách là tài khoản KTV demo trong Cài đặt: công cụ thấy và hoàn tất được phiếu "Cửa ô quên đóng". Mặc định: tủ id 800011. |
+| **KTV phụ trách là người thật** | Thử được mọi tình huống, nhưng phiếu quên đóng cửa và thông báo sẽ tới người đó. Công cụ không hoàn tất được phiếu; các mục kiểm về phiếu sẽ trượt. Khi chạy tình huống quên đóng cửa, công cụ hiện cảnh báo vàng. |
+| **Chưa biết KTV** | Chưa nhập mật khẩu demo nên công cụ chưa đăng nhập KTV để so. |
+| **Không nhận đơn mới** | Tủ đang bảo trì, đang lắp hoặc chưa có KTV: chỉ chạy được "Nhập mã sai". |
+
+Ai trả lời lệnh "mở ô" của tủ:
+
+- **Tủ "Hoạt động"** (có bộ điều khiển đăng ký, VD tủ 800001–800012 có máy giả lập trên VM): máy đó trả lời. Công cụ chỉ giữ cửa khi cần.
+- **Tủ chưa có bộ điều khiển đăng ký** (VD tủ id 1, 2, 6, 8, 9): **công cụ đóng vai bộ điều khiển**. Nó trả lời lệnh mở ô, báo cửa mở, rồi 6 giây sau báo đóng; khi đang giữ cửa thì không báo đóng. Chip trên thanh đầu ghi "công cụ làm bộ điều khiển".
+- Nếu ai đó đang chạy máy giả lập khác cho tủ đó (VD `simulate_demo_cabinet.py`, gửi heartbeat không MAC nên máy chủ vẫn ghi tủ "mất kết nối"), công cụ **nhường**: thấy heartbeat hay câu trả lời lệnh mở không phải của mình thì thôi trả lời. Máy kia im quá 150 giây thì công cụ trả lời lại.
 
 ## Bố cục
 
@@ -83,7 +101,7 @@ Muốn tắt: đóng cửa sổ dòng lệnh hoặc bấm `Ctrl+C`. Cửa ô đa
 
 ## Mẹo và xử lý sự cố
 
-- **Kiosk hiện "đã đóng cửa" dù công cụ đang giữ cửa mở.** Hiếm, khoảng 1 lần trong 15. Máy giả lập tủ trên VM tự báo đóng sau ~6 giây; công cụ báo mở lại ngay nhưng đôi khi kiosk kịp thấy. Bấm **Chạy lại từ đầu**.
+- **Kiosk hiện "đã đóng cửa" dù công cụ đang giữ cửa mở.** Hiếm, khoảng 1 lần trong 15. Máy giả lập của tủ tự báo đóng sau vài giây; công cụ báo mở lại ngay nhưng đôi khi kiosk kịp thấy. Bấm **Chạy lại từ đầu**.
 - **Dải vàng "Máy chủ đang ghi cửa #N là MỞ".** Thường do lần trước công cụ bị tắt ngang khi đang giữ cửa. Bấm **Báo đóng ô #N**. Kể cả khi không bấm, broker cũng tự báo đóng khoảng 20 giây sau khi công cụ mất kết nối.
 - **"Tủ không còn ô thường nào trống".** Bấm **Dọn đơn thử** ở thanh trên. Công cụ sẽ:
   - huỷ đơn chưa bỏ hàng;
@@ -91,8 +109,11 @@ Muốn tắt: đóng cửa sổ dòng lệnh hoặc bấm `Ctrl+C`. Cửa ô đa
   - kết thúc thuê;
   - cho KTV hoàn tất phiếu thử còn mở.
   
-  Nếu vẫn hết ô, có thể ô đang kẹt vì đơn hay phiếu do người khác tạo: nhờ admin xử lý, hoặc đổi tủ demo trong **Cài đặt**.
-- **Phiếu "đang giao cho KTV khác".** Thêm tài khoản KTV phụ trách tủ đó vào **Cài đặt**.
+  Nếu vẫn hết ô, có thể ô đang kẹt vì đơn hay phiếu do người khác tạo: nhờ admin xử lý, hoặc đổi tủ trong **Cài đặt**.
+- **"Tủ này không có ô thường nào".** Tủ chỉ có ô drone / ô lớn (VD tủ id 5): chọn tủ khác.
+- **"Tủ … không nhận đơn mới".** Tủ đang bảo trì / lắp đặt / chưa có KTV: chọn tủ trong nhóm nhận đơn.
+- **Phiếu "đang giao cho KTV phụ trách tủ".** KTV đó không phải tài khoản demo trong **Cài đặt**: người đó tự xử lý phiếu trong app KTV, hoặc chọn tủ nhóm "Thử trọn vẹn". Nếu KTV đó là một tài khoản demo khác, thêm vào danh sách KTV.
+- **Đổi tủ khi còn đơn thử dở.** Công cụ dọn đơn / phiếu ở tủ cũ trước rồi mới đổi.
 - **Cổng 3002 đã có kiosk chạy sẵn** (VD từ `npm run dev`). Công cụ dùng luôn bản đó.
 - **Đổi máy chủ cho công cụ:** đặt `LOCKR_API` hoặc `LOCKR_MQTT`. Proxy `/api` của kiosk vẫn trỏ production theo `ui/vite.config.js`.
 - **Tuỳ chọn dòng lệnh:**
@@ -131,7 +152,7 @@ Cần một loại dữ liệu chuẩn bị mới thì thêm vào `CHUAN_BI` (ki
 | `bang_dieu_khien.py` | Máy chủ cục bộ (cổng 3010): bật kiosk (Vite, cổng 3002), phục vụ giao diện `web/`. |
 | `kich_ban.py` | Danh sách tình huống: bước và kết quả mong đợi. |
 | `phien_thu.py` | Chạy một lượt: dựng dữ liệu, theo dõi, chấm, thao tác KTV, dọn đơn. |
-| `cua_o.py` | Theo dõi và giữ cửa ô qua MQTT (chỉ tủ demo, có "di chúc" tự đóng cửa khi công cụ chết). |
+| `cua_o.py` | Theo dõi và giữ cửa ô qua MQTT, có "di chúc" tự đóng cửa khi công cụ chết. Đóng vai bộ điều khiển cho tủ chưa có bộ điều khiển đăng ký. Danh sách tủ thật `TU_THAT` nằm ở đây. |
 | `lockr_api.py` | Gọi API Lock.R (thư viện chuẩn, chỉ nhận tài khoản demo). |
 | `cau_hinh.py` | Đọc / lưu `~/.lockr-kiosk-thu.json`. |
 | `web/` | Giao diện bảng điều khiển (HTML/CSS/JS thuần, không cần build). |

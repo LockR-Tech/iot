@@ -19,7 +19,7 @@
       </div>
     </div>
     <div class="top-status">
-      <span class="chip chip-dark" id="chipTu" title="Tủ demo đang thử">Tủ —</span>
+      <span class="chip chip-dark" id="chipTu" title="Tủ ảo đang thử">Tủ —</span>
       <span class="chip chip-dark" id="chipMqtt"><i class="dot"></i>Cửa ô (MQTT)</span>
       <span class="chip chip-dark" id="chipKiosk"><i class="dot"></i>Kiosk</span>
     </div>
@@ -114,9 +114,10 @@
       <div class="modal-body">
         <p class="note" id="caiDatGhiChu"></p>
         <label class="field">
-          <span>Tủ demo để thử</span>
+          <span>Tủ ảo để thử</span>
           <select name="locker_id" id="chonTu"></select>
-          <small>Chỉ tủ demo (máy giả lập trên VM). Không bao giờ dùng tủ thật.</small>
+          <small id="tuGhiChu"></small>
+          <small>Mọi tủ trừ tủ thật CAB-TU01 — công cụ không bao giờ đụng tủ thật.</small>
         </label>
         <label class="field">
           <span>Mật khẩu chung của tài khoản demo</span>

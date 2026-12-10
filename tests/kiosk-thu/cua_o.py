@@ -1,13 +1,20 @@
-"""Theo dõi và giữ cửa ô của MỘT tủ demo qua MQTT, để thử "quên đóng cửa" mà không cần tủ thật.
+"""Theo dõi và giữ cửa ô của MỘT tủ ảo qua MQTT, để thử "quên đóng cửa" mà không cần tủ thật.
 
-Máy giả lập tủ demo trên VM mở ô xong thì khoảng 6 giây sau tự báo "đã đóng". Khi đang giữ cửa, mỗi lần thấy tin
-"đã đóng" của ô đó (không phải tin của chính công cụ) thì báo lại ngay "đang mở", nên máy chủ và kiosk thấy cửa vẫn
-mở. Tin "đã đóng" lọt qua vài phần mười giây nên đôi khi (khoảng 1/15 lần) kiosk kịp thấy cửa đóng.
+Mọi tủ trên hệ thống là tủ ảo, TRỪ tủ thật trong `TU_THAT` (CAB-TU01): công cụ từ chối tủ thật.
+
+Tủ ảo có hai loại:
+- Có bộ điều khiển đang chạy (tủ demo 800001–800012 có máy giả lập trên VM): máy đó trả lời lệnh mở rồi khoảng
+  6 giây sau báo "đã đóng". Khi đang giữ cửa, mỗi lần thấy tin "đã đóng" của ô đó (không phải tin của chính công
+  cụ) thì báo lại ngay "đang mở", nên máy chủ và kiosk thấy cửa vẫn mở. Tin "đã đóng" lọt qua vài phần mười giây
+  nên đôi khi (khoảng 1/15 lần) kiosk kịp thấy cửa đóng.
+- Không có bộ điều khiển nào (tủ "mất kết nối" hoặc chưa gắn bộ điều khiển): công cụ ĐÓNG VAI bộ điều khiển
+  (`tu_tra_loi`) — trả lời lệnh mở ô, báo cửa mở, 6 giây sau báo đóng; đang giữ cửa thì không báo đóng. Thấy bộ
+  điều khiển khác của tủ đó (heartbeat, hay câu trả lời lệnh mở không phải của công cụ — VD ai đó chạy
+  simulate_demo_cabinet.py, máy này gửi heartbeat không MAC nên máy chủ vẫn báo tủ "mất kết nối") thì công cụ nhường,
+  để không có hai câu trả lời; im quá `KHAC_IM_GIAY` thì công cụ trả lời lại.
 
 Lúc giữ cửa, công cụ mở thêm một kết nối có "di chúc" (MQTT last will) = tin "đã đóng" của ô đó: công cụ bị tắt
 ngang (đóng cửa sổ, mất mạng) thì sau khoảng 20 giây broker tự gửi tin đóng, ô không kẹt "đang mở".
-
-Chỉ nhận tủ demo 800001–800012. KHÔNG dùng cho CAB-TU01 hay bất kỳ tủ thật nào.
 """
 from __future__ import annotations
 
@@ -20,17 +27,37 @@ from urllib.parse import urlparse
 
 import paho.mqtt.client as mqtt
 
-# Tủ demo (dữ liệu demo, máy giả lập trên VM giữ online). Mã tủ đọc từ API lúc chạy.
-TU_DEMO = range(800001, 800013)
+# Tủ THẬT (có phần cứng, khách thật). Công cụ không bao giờ đụng tới. Lắp thêm tủ thật ⇒ thêm vào đây.
+TU_THAT = {7: "CAB-TU01"}
 GIU_TOI_DA_GIAY = 15 * 60
 GIU_KEEPALIVE_GIAY = 15
+TRE_MO_GIAY = 1.0          # đóng vai bộ điều khiển: chờ chừng này rồi báo "đã mở" (như máy giả lập VM)
+TU_DONG_SAU_GIAY = 6       # … và chừng này sau khi mở thì báo "đã đóng" nếu không giữ cửa
+KHAC_IM_GIAY = 150         # bộ điều khiển khác im chừng này (= cửa sổ "online" của máy chủ) thì công cụ trả lời lại
 
 
-def la_tu_demo(locker_id) -> bool:
+def la_tu_that(locker_id, ma: str | None = None) -> bool:
+    """Tủ thật theo id HOẶC mã tủ (đề phòng tủ thật được tạo lại với id khác)."""
     try:
-        return int(locker_id) in TU_DEMO
+        if int(locker_id) in TU_THAT:
+            return True
     except (TypeError, ValueError):
-        return False
+        pass
+    return bool(ma) and str(ma).strip().upper() in {m.upper() for m in TU_THAT.values()}
+
+
+def kiem_tu(locker_id, ma: str | None = None) -> int:
+    """Trả id tủ (số) nếu công cụ được dùng tủ này; tủ thật hay id sai ⇒ ValueError."""
+    try:
+        so = int(locker_id)
+    except (TypeError, ValueError):
+        raise ValueError(f"Mã tủ phải là số, không nhận {locker_id!r}") from None
+    if so <= 0:
+        raise ValueError(f"Mã tủ không hợp lệ: {so}")
+    if la_tu_that(so, ma):
+        ten = TU_THAT.get(so) or ma
+        raise ValueError(f"Tủ {ten} (id {so}) là TỦ THẬT — công cụ không dùng tủ thật. Chọn tủ ảo khác.")
+    return so
 
 
 def _hen_gio(giay: float, ham, *args):
@@ -70,6 +97,10 @@ class CuaO:
         self._lich_su: list[dict] = []        # các tin cửa gần đây của tủ đang chọn
         self._cua_minh: set[str] = set()      # payload chính công cụ đã gửi (broker gửi lại cho mình)
         self._giu: dict | None = None
+        self._muon_tra_loi = False            # tủ đang chọn cần công cụ đóng vai bộ điều khiển
+        self._khac_luc = 0.0                  # lần cuối thấy bộ điều khiển khác của tủ đó
+        self._kq_minh: list[str] = []         # tin trả lời lệnh mở công cụ đã gửi (để nhận ra bộ điều khiển khác)
+        self._da_nhuong = False               # đã báo "nhường bộ điều khiển khác" (báo một lần)
         client, host, port, keepalive = _tao_client(broker_url, "xem", 30)
         client.on_connect = self._khi_ket_noi
         client.on_disconnect = self._khi_mat_ket_noi
@@ -84,6 +115,8 @@ class CuaO:
         self.ket_noi = not getattr(reason_code, "is_failure", False)
         if self.ket_noi and self.locker_id is not None:
             client.subscribe(self._topic_tu(self.locker_id), qos=1)
+            if self._muon_tra_loi:
+                self._nghe_tu(client, self.locker_id, True)
 
     def _khi_mat_ket_noi(self, client, userdata, flags, reason_code, properties=None):
         self.ket_noi = False
@@ -96,21 +129,49 @@ class CuaO:
     def _topic_o(locker_id: int, slot: int) -> str:
         return f"cabinet/{locker_id}/locker/{slot}/status"
 
-    def chon_tu(self, locker_id: int):
-        if not la_tu_demo(locker_id):
-            raise ValueError(f"Chỉ dùng tủ demo 800001–800012, không nhận {locker_id}")
-        locker_id = int(locker_id)
-        if self.locker_id == locker_id:
-            return
-        self.tha(dong=True)
+    @staticmethod
+    def _nghe_tu(client, locker_id: int, bat: bool):
+        """Lệnh mở ô + heartbeat của tủ (để trả lời lệnh và nhận ra bộ điều khiển khác)."""
+        for topic in (f"cabinet/{locker_id}/command/open/#", f"cabinet/{locker_id}/heartbeat"):
+            if bat:
+                client.subscribe(topic, qos=1)
+            else:
+                client.unsubscribe(topic)
+
+    @property
+    def tu_tra_loi(self) -> bool:
+        """Công cụ đang trả lời lệnh mở của tủ đang chọn (cần đóng vai và không thấy bộ điều khiển khác gần đây)."""
+        return self._muon_tra_loi and time.time() - self._khac_luc > KHAC_IM_GIAY
+
+    def chon_tu(self, locker_id: int, ma: str | None = None, tu_tra_loi: bool | None = None):
+        """Chọn tủ để theo dõi. `tu_tra_loi` = công cụ đóng vai bộ điều khiển (None = giữ như cũ nếu cùng tủ)."""
+        locker_id = kiem_tu(locker_id, ma)
+        if self.locker_id != locker_id:
+            self.tha(dong=True)
+            with self._lock:
+                if self.locker_id is not None:
+                    self._xem.unsubscribe(self._topic_tu(self.locker_id))
+                    if self._muon_tra_loi:
+                        self._nghe_tu(self._xem, self.locker_id, False)
+                self.locker_id = locker_id
+                self._muon_tra_loi = False
+                self._khac_luc = 0.0
+                self._da_nhuong = False
+                self._o.clear()
+                self._lich_su.clear()
+            if self.ket_noi:
+                self._xem.subscribe(self._topic_tu(locker_id), qos=1)
+        if tu_tra_loi is not None:
+            self.dat_tu_tra_loi(tu_tra_loi)
+
+    def dat_tu_tra_loi(self, bat: bool):
         with self._lock:
-            if self.locker_id is not None:
-                self._xem.unsubscribe(self._topic_tu(self.locker_id))
-            self.locker_id = locker_id
-            self._o.clear()
-            self._lich_su.clear()
-        if self.ket_noi:
-            self._xem.subscribe(self._topic_tu(locker_id), qos=1)
+            if bool(bat) == self._muon_tra_loi or self.locker_id is None:
+                return
+            self._muon_tra_loi = bool(bat)
+            locker_id = self.locker_id
+        if self.ket_noi:  # chưa nối thì _khi_ket_noi tự đăng ký
+            self._nghe_tu(self._xem, locker_id, bool(bat))
 
     # ---------- tin cửa ----------
     def _payload(self, slot: int, box_id, hw: str) -> str:
@@ -126,6 +187,13 @@ class CuaO:
     def _khi_co_tin(self, client, userdata, msg):
         text = msg.payload.decode("utf-8", errors="replace")
         parts = msg.topic.split("/")
+        if len(parts) >= 4 and parts[2] == "command":
+            self._khi_co_lenh(parts, text)
+            return
+        if len(parts) == 3 and parts[2] == "heartbeat":
+            if parts[1] == str(self.locker_id) and self._muon_tra_loi:
+                self._thay_khac("heartbeat")
+            return
         try:
             locker_id, slot = int(parts[1]), int(parts[3])
         except (IndexError, ValueError):
@@ -157,6 +225,77 @@ class CuaO:
                     _hen_gio(giu["dong_sau"], self._het_gio_giu, giu["ma"])
             elif hw == "CLOSED" and not cua_minh and giu["mo_luc"] is not None:
                 threading.Thread(target=self._bao_lai_mo, args=(giu["ma"],), daemon=True).start()
+
+    # ---------- đóng vai bộ điều khiển (tủ không có bộ điều khiển nào) ----------
+    def _khi_co_lenh(self, parts: list[str], text: str):
+        """`cabinet/{id}/command/open` (lệnh của máy chủ) hoặc `…/open/result` (câu trả lời của ai đó)."""
+        try:
+            locker_id = int(parts[1])
+            data = json.loads(text or "{}")
+        except (IndexError, ValueError):
+            return
+        if not isinstance(data, dict) or parts[3] != "open":
+            return
+        with self._lock:
+            if locker_id != self.locker_id or not self._muon_tra_loi:
+                return
+            if len(parts) == 5 and parts[4] == "result":
+                if text not in self._kq_minh:  # câu trả lời không phải của công cụ
+                    self._thay_khac("trả lời lệnh mở")
+                return
+            if len(parts) != 4 or not self.tu_tra_loi:
+                return
+            if self._da_nhuong:
+                self._da_nhuong = False
+                self._log("Không còn thấy bộ điều khiển khác của tủ — công cụ trả lời lệnh mở trở lại.")
+        threading.Thread(target=self._tra_loi_mo, args=(locker_id, data), daemon=True).start()
+
+    def _thay_khac(self, qua: str):
+        """Thấy bộ điều khiển khác của tủ đang chọn ⇒ nhường (thôi trả lời lệnh mở) tới khi nó im đủ lâu."""
+        with self._lock:
+            dang_tra_loi = self.tu_tra_loi
+            self._khac_luc = time.time()
+            if not dang_tra_loi:
+                return
+            self._da_nhuong = True
+        self._log(f"Tủ này đang có bộ điều khiển khác chạy (thấy {qua}) — công cụ nhường, không trả lời lệnh mở.",
+                  "canh-bao")
+
+    def _con_tra_loi(self, locker_id: int) -> bool:
+        with self._lock:
+            return self.tu_tra_loi and self.locker_id == locker_id
+
+    def _bao_nhu_tu(self, locker_id: int, slot: int, box_id, hw: str):
+        """Tin cửa đóng vai bộ điều khiển: KHÔNG đánh dấu là tin của công cụ (giống tin của tủ thật gửi)."""
+        self._xem.publish(self._topic_o(locker_id, slot), self._payload(slot, box_id, hw), qos=1)
+
+    def _tra_loi_mo(self, locker_id: int, data: dict):
+        cmd = data.get("commandId")
+        box_id = data.get("boxId", data.get("box_id"))
+        slot = data.get("slotIndex")
+        time.sleep(TRE_MO_GIAY)
+        if not self._con_tra_loi(locker_id):
+            return
+        kq = json.dumps({"commandId": cmd, "boxId": box_id, "slotIndex": slot, "status": "SUCCESS", "hwState": "OPEN",
+                         "errorCode": None, "errorMessage": "Bảng thử kiosk ảo: cửa đã mở", "timestamp": _bay_gio_iso()})
+        with self._lock:
+            self._kq_minh.append(kq)
+            del self._kq_minh[:-50]  # giữ vài chục tin gần nhất (broker có thể gửi lại một tin hai lần)
+        self._xem.publish(f"cabinet/{locker_id}/command/open/result", kq, qos=1)
+        try:
+            slot = int(slot)
+        except (TypeError, ValueError):
+            self._log("Lệnh mở không có số ô (slotIndex) — chỉ trả lời \"đã mở\", không báo cửa.", "canh-bao")
+            return
+        self._log(f"Đóng vai bộ điều khiển: mở ô #{slot + 1}.")
+        self._bao_nhu_tu(locker_id, slot, box_id, "OPEN")
+        time.sleep(TU_DONG_SAU_GIAY)
+        with self._lock:
+            g = self._giu
+            dang_giu = bool(g and not g["da_tha"] and g["slot"] == slot)
+        if dang_giu or not self._con_tra_loi(locker_id):
+            return
+        self._bao_nhu_tu(locker_id, slot, box_id, "CLOSED")
 
     def _bao_lai_mo(self, ma: int):
         # Báo lại vài lần cho chắc: tin "đã đóng" của máy giả lập có thể tới chậm hơn tin của mình.

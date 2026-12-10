@@ -69,6 +69,11 @@ class Api:
     def cai_dat_cong_khai(self, scope: str) -> dict:
         return self.goi("GET", f"/api/settings/{scope}/public") or {}
 
+    def ds_tu(self) -> list[dict]:
+        """Mọi tủ (công khai): id, code, name, status, acceptingOrders, online, assignedTechnicianId…"""
+        data = self.goi("GET", "/api/lockers") or []
+        return data.get("content", []) if isinstance(data, dict) else data
+
     def so_do_tu(self, locker_id: int) -> dict:
         return self.goi("GET", f"/api/lockers/{locker_id}/layout") or {}
 
