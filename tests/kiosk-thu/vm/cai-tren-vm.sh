@@ -168,6 +168,14 @@ sleep 2
 trang=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://${API_DOMAIN}/thu-kiosk/" || echo 000)
 kiosk=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://${API_DOMAIN}/thu-kiosk/kiosk/" || echo 000)
 echo "-- Kiểm qua tên miền: trang HTTP ${trang}, kiosk HTTP ${kiosk}"
+# Kiosk gọi /api cùng tên miền ⇒ trình duyệt gửi Origin https://$API_DOMAIN với mọi POST (nhập mã, gửi OTP…):
+# gateway chỉ nhận khi origin này có trong APP_CORS_ALLOWED_ORIGINS (.env backend), thiếu thì trả 403.
+if ! curl -s -m 10 -D - -o /dev/null -X OPTIONS -H "Origin: https://${API_DOMAIN}" \
+     -H 'Access-Control-Request-Method: POST' "https://${API_DOMAIN}/api/iot/unlock-with-code" \
+     | grep -qi "^access-control-allow-origin: https://${API_DOMAIN}"; then
+  echo "⚠ Backend CHƯA nhận origin https://${API_DOMAIN}: kiosk của trạm thử không nhập mã / gửi OTP được (403)." >&2
+  echo "  Thêm nó vào APP_CORS_ALLOWED_ORIGINS trong .env backend rồi tạo lại container api-gateway." >&2
+fi
 echo "-- Chờ 60 giây cho các tủ ảo khởi động…"
 sleep 60
 trang_thai
