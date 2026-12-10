@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lock.R · Thử kiosk ảo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230e7490'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3' stroke='white' stroke-width='2' fill='none'/%3E%3Crect x='6' y='11' width='12' height='8' rx='2' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/><rect x="5" y="11" width="14" height="9" rx="2.5" fill="currentColor"/></svg>
+      </span>
+      <div>
+        <div class="brand-name">Lock.R <span>· Thử kiosk ảo</span></div>
+        <div class="brand-sub">Chọn tình huống → làm trên kiosk → công cụ tự dựng dữ liệu và chấm kết quả</div>
+      </div>
+    </div>
+    <div class="top-status">
+      <span class="chip chip-dark" id="chipTu" title="Tủ ảo đang thử">Tủ —</span>
+      <span class="chip chip-dark" id="chipMqtt"><i class="dot"></i>Cửa ô (MQTT)</span>
+      <span class="chip chip-dark" id="chipKiosk"><i class="dot"></i>Kiosk</span>
+    </div>
+    <div class="top-actions">
+      <button class="btn btn-ghost-light" id="btnDonDep" title="Huỷ / lấy ra / kết thúc các đơn thử còn dở và hoàn tất phiếu thử còn mở">
+        <svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>
+        Dọn đơn thử <b class="badge" id="soConDo" hidden>0</b>
+      </button>
+      <button class="btn btn-ghost-light" id="btnCaiDat">
+        <svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        Cài đặt
+      </button>
+    </div>
+  </header>
+
+  <div class="banner" id="bannerGan" hidden></div>
+  <div class="banner" id="bannerOKet" hidden></div>
+
+  <main class="layout">
+    <!-- Cột trái: tình huống -->
+    <aside class="col col-left">
+      <div class="col-title">
+        <h2>Tình huống</h2>
+        <p>Bấm một tình huống để công cụ hướng dẫn, theo dõi và tự chấm.</p>
+        <div class="seg" id="nguonDon" role="group" aria-label="Đơn để thử">
+          <button type="button" data-act="nguon-don" data-nguon="tu-dat">Tự đặt trên app</button>
+          <button type="button" data-act="nguon-don" data-nguon="tao-giup">Công cụ tạo giúp</button>
+        </div>
+        <p class="seg-note" id="nguonDonGhiChu"></p>
+      </div>
+      <nav id="dsKichBan" class="scenario-list" aria-label="Danh sách tình huống"></nav>
+    </aside>
+
+    <!-- Cột giữa: kiosk + cửa ô -->
+    <section class="col col-center">
+      <div class="card kiosk-card">
+        <div class="card-head">
+          <div class="card-title">
+            <svg viewBox="0 0 24 24" class="ic"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            Kiosk ảo <span class="muted">· màn 1024×600, gọi API production</span>
+          </div>
+          <div class="card-tools">
+            <label class="switch" title="Hiện bàn phím ảo của kiosk (như màn cảm ứng)"><input type="checkbox" id="oskToggle"><span></span>Bàn phím ảo</label>
+            <button class="btn btn-sm" id="btnTaiLai" title="Tải lại kiosk">
+              <svg viewBox="0 0 24 24" class="ic"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>Tải lại</button>
+            <a class="btn btn-sm" id="btnTabMoi" target="_blank" rel="noopener" title="Mở kiosk ở tab riêng">
+              <svg viewBox="0 0 24 24" class="ic"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Tab mới</a>
+          </div>
+        </div>
+        <div class="kiosk-stage" id="kioskStage">
+          <div class="kiosk-frame" id="kioskFrame">
+            <iframe id="kiosk" title="Kiosk ảo" allow="clipboard-read; clipboard-write; autoplay"></iframe>
+          </div>
+          <div class="kiosk-overlay" id="kioskOverlay">
+            <div class="spinner"></div>
+            <div id="kioskOverlayText">Đang bật kiosk…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="center-row">
+        <div class="card" id="theMa">
+          <div class="card-head"><div class="card-title">
+            <svg viewBox="0 0 24 24" class="ic"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            Mã để gõ trên kiosk</div></div>
+          <div id="dsMa" class="codes"><p class="empty-mini">Chạy một tình huống để có mã.</p></div>
+        </div>
+
+        <div class="card" id="theCua">
+          <div class="card-head"><div class="card-title">
+            <svg viewBox="0 0 24 24" class="ic"><path d="M4 21h16M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><circle cx="14.5" cy="12" r="1"/></svg>
+            <span id="cuaTieuDe">Cửa ô</span></div></div>
+          <div id="cuaNoiDung"><p class="empty-mini">Chưa có ô nào trong lượt thử.</p></div>
+        </div>
+      </div>
+
+      <div class="card" id="theKtv" hidden>
+        <div class="card-head"><div class="card-title">
+          <svg viewBox="0 0 24 24" class="ic"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>
+          Kỹ thuật viên tủ <span class="muted">· thay cho app KTV</span></div></div>
+        <div id="ktvNoiDung"></div>
+      </div>
+
+      <div class="status-strip" id="dongTrangThai"></div>
+    </section>
+
+    <!-- Cột phải: bước + kết quả -->
+    <aside class="col col-right" id="cotPhai"></aside>
+  </main>
+
+  <!-- Cài đặt -->
+  <dialog id="hopCaiDat" class="modal">
+    <form method="dialog" id="formCaiDat">
+      <div class="modal-head">
+        <h3>Cài đặt</h3>
+        <button class="icon-btn" value="huy" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="note" id="caiDatGhiChu"></p>
+        <label class="field">
+          <span>Tủ ảo để thử</span>
+          <select name="locker_id" id="chonTu"></select>
+          <small id="tuGhiChu"></small>
+          <small>Mọi tủ trừ tủ thật CAB-TU01 — công cụ không bao giờ đụng tủ thật.</small>
+        </label>
+        <div class="field">
+          <span>Tài khoản dùng để thử</span>
+          <small>Tài khoản demo hay tài khoản thật của bạn đều được (email hoặc số điện thoại). Thông báo và phiếu đi tới đúng người như vận hành thật. KTV: thêm tài khoản KTV phụ trách tủ để công cụ tự theo dõi và hoàn tất phiếu.</small>
+          <div id="dsTaiKhoan" class="acc-list"></div>
+          <div><button type="button" class="btn btn-sm" id="btnThemKtv">+ Thêm KTV</button></div>
+        </div>
+        <label class="field">
+          <span>Mật khẩu chung (tuỳ chọn)</span>
+          <input type="password" name="mat_khau" id="oMatKhau" autocomplete="off" placeholder="">
+          <small>Dùng cho tài khoản để trống ô mật khẩu — VD các tài khoản demo dùng chung một mật khẩu (hỏi trưởng nhóm). Mọi mật khẩu chỉ lưu trong file cấu hình trên máy bạn (ngoài repo), không gửi đi đâu khác ngoài đăng nhập Lock.R.</small>
+        </label>
+        <div id="ketQuaTaiKhoan" class="acc-result"></div>
+        <p class="form-error" id="loiCaiDat" hidden></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnKiemTk">Kiểm tra đăng nhập</button>
+        <span class="spacer"></span>
+        <button class="btn" value="huy">Huỷ</button>
+        <button type="button" class="btn btn-primary" id="btnLuu">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
