@@ -8,6 +8,8 @@
 #  - Code Python / pyproject / uv.lock đổi ⇒ uv sync (nếu cần) và khởi động lại lockr-controller.
 #    Thay đổi chỉ ở ui/ hay docs thì KHÔNG khởi động lại bộ điều khiển tủ.
 #  - Cấu hình riêng của máy (ui/.env.local, .env) nằm ngoài git nên không bị ghi đè.
+#  - Mọi lần chạy (kể cả khi không có code mới): scripts/pi-vnc-chi-xem.sh mới hoặc đổi ⇒ cài màn hình chỉ xem
+#    từ xa (F3-G28). Lỗi ở bước này không chặn phần cập nhật code.
 set -euo pipefail
 
 USER_NAME="${LOCKR_USER:-lockr}"
@@ -20,6 +22,28 @@ log() { echo "[auto-update] $*"; }
 
 exec 9>"$LOCK"
 flock -n 9 || { log "lần chạy trước chưa xong — bỏ qua"; exit 0; }
+
+# ── Màn hình chỉ xem từ xa (F3-G28) ──────────────────────────────────────────────────────────────
+# Cài theo scripts/pi-vnc-chi-xem.sh của bản code đang có; đã cài đúng bản này thì bỏ qua. Không có code mới vẫn
+# chạy, nên Pi ở xa tự cài sau khi merge. Tắt hẳn: bash ~/iot/scripts/pi-vnc-chi-xem.sh --tat
+man_hinh_chi_xem() {
+  local s="$REPO/scripts/pi-vnc-chi-xem.sh" cfg="/home/$USER_NAME/.config/lockr"
+  local mark="$cfg/pi-vnc-chi-xem.da-cai" h
+  [ -f "$s" ] || return 0
+  [ -f "$cfg/khong-phat-man-hinh" ] && return 0
+  h="$(sha256sum "$s" | cut -d' ' -f1)"
+  [ "$(cat "$mark" 2>/dev/null)" = "$h" ] && return 0
+  log "màn hình chỉ xem: cài / cập nhật theo scripts/pi-vnc-chi-xem.sh"
+  # chạy bằng root (không cần sudo của lockr); script tự tạo file trong nhà của $USER_NAME bằng đúng user đó
+  if LOCKR_USER="$USER_NAME" bash "$s" 2>&1 | sed 's/^/[man-hinh] /'; then
+    as_user mkdir -p "$cfg"
+    echo "$h" | as_user tee "$mark" >/dev/null
+    log "màn hình chỉ xem: xong"
+  else
+    log "màn hình chỉ xem: LỖI (xem các dòng [man-hinh]) — thử lại ở lần chạy sau"
+  fi
+}
+man_hinh_chi_xem || true
 
 cd "$REPO"
 cur_branch="$(as_user git rev-parse --abbrev-ref HEAD)"
@@ -67,7 +91,7 @@ if echo "$changed" | grep -q '^ui/'; then
 fi
 
 # ── Bộ điều khiển tủ (Python) ────────────────────────────────────────────────────────────────────
-if echo "$changed" | grep -qvE '^(ui/|docs?/|.*\.md$|tests/|arduino/|drone-iot/|\.github/|scripts/(pi-auto-update|install-pi-auto-update)\.sh$|(debug|simulate|test)_[^/]*\.py$)'; then
+if echo "$changed" | grep -qvE '^(ui/|docs?/|.*\.md$|tests/|arduino/|drone-iot/|\.github/|scripts/[^/]*\.sh$|tools/|\.gitattributes$|(debug|simulate|test)_[^/]*\.py$)'; then
   if echo "$changed" | grep -qE '^(pyproject\.toml|uv\.lock)$'; then
     log "phụ thuộc Python đổi — uv sync"
     as_user uv sync -q
