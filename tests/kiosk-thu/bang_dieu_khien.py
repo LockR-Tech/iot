@@ -43,18 +43,15 @@ KIEU = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 
 
 def khoi_dong_phien(phien):
-    """Đọc danh sách tủ, bật tủ ảo (hoặc gắn vào bộ điều khiển đang có) cho tủ đang cài, tìm ô kẹt "cửa mở"."""
+    """Đọc danh sách tủ; đã chọn tủ từ lần trước thì bật tủ ảo cho tủ đó và tìm ô kẹt "cửa mở"."""
     phien.doc_cac_tu()
-    try:
-        phien.chon_tu_theo_api(phien.cfg.get("locker_id"))
-    except ValueError as e:
-        phien.ghi(f"{e} — bấm ⚙ Cài đặt để chọn tủ khác.", "loi")
+    locker_id = phien.cfg.get("locker_id")
+    if locker_id is None:
+        phien.ghi("Chọn tủ ảo để thử ở thanh trên cùng.")
         return
-    if phien.cua.che_do == "gan-vao":
-        phien.ghi("Tủ đang chọn đã có bộ điều khiển khác chạy (máy giả lập trên VM) — công cụ không chạy thêm bộ "
-                  "điều khiển, chỉ giữ cửa khi tình huống cần.")
-    time.sleep(3)
-    phien.tim_o_ket()
+    with phien._lock:
+        phien.dang_doi_tu = True
+    phien._chon_tu_nen(locker_id)
 
 
 def cong_mo(cong: int, host: str = "127.0.0.1") -> bool:
@@ -207,26 +204,23 @@ def tao_handler(phien: PhienThu, kiosk: Kiosk, cong: int):
                 return self._json({"loi": getattr(e, "message", None) or str(e)}, 400)
 
         def _xu_ly(self, duong: str, b: dict):
+            if duong == "/api/chon-tu":
+                return {"ok": True, "tin": phien.chon_tu(b.get("locker_id"))}
             if duong == "/api/chay":
                 luot = phien.chay(str(b.get("id") or ""))
                 return {"ok": True, "luot": luot.id}
+            if duong == "/api/bat-dau":
+                return {"ok": True, "tin": phien.bat_dau()}
             if duong == "/api/dung":
                 phien.dung()
                 return {"ok": True}
             if duong == "/api/cua":
                 return {"ok": True, "tin": phien.thao_tac_cua(str(b.get("viec") or ""), b.get("so_o"))}
-            if duong == "/api/ktv":
-                return {"ok": True, "tin": phien.ktv(str(b.get("viec") or ""))}
             if duong == "/api/danh-dau":
                 phien.danh_dau(int(b.get("i", -1)), b.get("dung"))
                 return {"ok": True}
-            if duong == "/api/cai-dat":
-                loi = phien.doi_cau_hinh(b)
-                return {"ok": not loi, "loi_ds": loi}
-            if duong == "/api/kiem-tai-khoan":
-                return {"ok": True, "ds": phien.thu_dang_nhap()}
-            if duong == "/api/don-dep":
-                return {"ok": True, "ds": phien.don_dep()}
+            if duong == "/api/doc-tu":
+                return {"ok": True, "ds": phien.doc_cac_tu()}
             if duong == "/api/tim-o-ket":
                 return {"ok": True, "ds": phien.tim_o_ket()}
             if duong == "/api/bat-kiosk":
