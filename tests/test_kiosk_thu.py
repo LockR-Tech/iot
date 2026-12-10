@@ -532,7 +532,7 @@ class KichBanTest(unittest.TestCase):
     def test_du_tinh_huong(self):
         ids = {k.id for k in kich_ban.KICH_BAN}
         for can in ("lay-dong-ngay", "lay-quen-dong", "lay-quen-quay-lai", "gui-dong-ngay", "gui-quen-dong",
-                    "thue-cat-do", "thue-quen-dong", "thue-ket-thuc", "ma-sai"):
+                    "gui-tai-kiosk", "thue-cat-do", "thue-quen-dong", "thue-ket-thuc", "ma-sai"):
             self.assertIn(can, ids)
 
     def test_chi_dung_cho_trong_da_biet(self):
@@ -554,7 +554,7 @@ class KichBanTest(unittest.TestCase):
             if k.id.startswith("lay-") or k.id in ("thue-quen-dong", "thue-ket-thuc"):
                 self.assertTrue(k.chuan_bi, f"{k.id}: cần đơn có sẵn ⇒ phải có phần chuẩn bị")
                 self.assertTrue(any("App" in b for b in k.chuan_bi), k.id)
-            elif k.id in ("gui-dong-ngay", "gui-quen-dong", "thue-cat-do", "ma-sai"):
+            elif k.id in ("gui-dong-ngay", "gui-quen-dong", "gui-tai-kiosk", "thue-cat-do", "ma-sai"):
                 self.assertEqual(k.chuan_bi, [], f"{k.id}: bắt đầu ngay khi chọn")
 
     def test_khong_con_cong_cu_tao_don_hay_tai_khoan(self):
