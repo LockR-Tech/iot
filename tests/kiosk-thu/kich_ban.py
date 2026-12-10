@@ -257,10 +257,11 @@ KICH_BAN: list[KichBan] = [
         mong_doi=[
             Tay("Gõ email / SĐT của chính mình ⇒ kiosk báo \"tài khoản của chính bạn\", nút Tạo đơn gửi hàng bị khoá"),
             KIOSK_MAN_O,
-            Tay("Màn \"Ô Tủ #{o}\" hiện \"Mã bỏ hàng (dùng một lần)\" và email người nhận bị che một phần"),
+            Tay("Màn \"Ô Tủ #{o}\" KHÔNG hiện mã nào; nhắc chỉ khi bấm \"Đã bỏ hàng xong\" mới gửi mã, email người nhận bị che một phần"),
             Tu("Ô #{o} Đang dùng", lambda r: r.da_mo and r.o == "OCCUPIED"),
             Tay("Màn \"Đã bỏ hàng!\" có mã đơn + người nhận, KHÔNG có mã lấy hàng"),
-            Tay("Người nhận có mã lấy hàng; người gửi không thấy mã", "Xem email / app người nhận và app người gửi."),
+            Tay("Người nhận có mã lấy hàng; người gửi không thấy mã",
+                "Xem email người nhận (cả mục Spam) + app người nhận; app người gửi có thông báo \"Đã gửi hàng vào tủ\" ghi mã đã gửi qua kênh nào."),
             KHONG_PHIEU_O_CO_DO,
         ],
     ),

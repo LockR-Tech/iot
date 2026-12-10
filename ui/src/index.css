@@ -664,6 +664,9 @@ html, body, #root {
 .order-summary-rows .receiver strong { overflow-wrap: anywhere; }
 /* Email người nhận (đã che) không bị ngắt giữa chữ. */
 .send-drop-notice .pin-notice-badge strong { white-space: nowrap; }
+/* Đơn gửi không hiện mã nào: chỉ còn hộp nhắc, bỏ khung thẻ bọc ngoài. */
+.pin-notice.send-drop-notice { padding: 0; background: none; border: 0; box-shadow: none; }
+.send-drop-notice .pin-notice-badge { width: 100%; }
 
 @media (max-width: 760px) {
   .screen.screen-order { overflow-y: auto; }
