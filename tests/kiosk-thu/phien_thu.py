@@ -9,7 +9,7 @@ import threading
 import time
 import traceback
 
-from cau_hinh import CauHinh
+from cau_hinh import CauHinh, chuan_hoa
 from cua_o import CuaO, kiem_tu, la_tu_that
 from kich_ban import KICH_BAN, KichBan, kiem_hop_le, tim
 from lockr_api import Api, ApiError, TaiKhoan
@@ -31,9 +31,8 @@ TEN_O = {
 }
 LY_DO_KHONG_NHAN_DON = {"MAINTENANCE": "đang bảo trì / ngừng hoạt động", "INSTALLING": "đang lắp đặt",
                        "NO_TECHNICIAN": "chưa có KTV phụ trách"}
-CANH_BAO_KTV_THAT = ("KTV phụ trách tủ này KHÔNG phải tài khoản KTV demo trong ⚙ Cài đặt: phiếu \"Cửa ô quên đóng\" "
-                     "và thông báo sẽ tới KTV đó (người thật). Công cụ không thấy và không hoàn tất được phiếu nên các "
-                     "mục kiểm về phiếu sẽ trượt. Muốn thử trọn phần KTV, chọn tủ có nhãn \"KTV demo\".")
+GOI_Y_TU_NHIN_PHIEU = ("KTV phụ trách tủ chưa có tài khoản trong ⚙ Cài đặt nên công cụ không thấy phiếu: xem trên app "
+                       "KTV / web admin rồi bấm Đúng / Sai.")
 TEN_PHIEU = {"OPEN": "Chờ KTV nhận", "IN_PROGRESS": "KTV đang xử lý", "RESOLVED": "Đã hoàn tất",
              "CLOSED": "Đã đóng", "REJECTED": "Từ chối"}
 
@@ -151,7 +150,9 @@ class Luot:
         self.cua_layout = None
         self.phieu: dict | None = None
         self.phieu_ktv = ""             # email KTV thấy phiếu
-        self.canh_bao: list[str] = []   # điều người thử cần biết trước khi làm (VD phiếu tới KTV thật)
+        self.luu_y: list[str] = []      # điều người thử cần biết trước khi làm
+        self.ktv_ngoai = False          # KTV phụ trách tủ không có tài khoản trong cài đặt ⇒ phiếu "tự nhìn"
+        self.ktv_ten = ""               # tên KTV phụ trách tủ (đọc từ API)
         self.phieu_xong = False
         self.phieu_ids_truoc: set | None = None
         self.tb_truoc: dict[str, set] = {}  # id thông báo đã có lúc bắt đầu (id dữ liệu demo seed cao hơn id mới)
@@ -185,7 +186,8 @@ class PhienThu:
         self.o_ket: list[dict] = []        # ô tủ đang chọn kẹt "cửa mở" lúc mở công cụ
         self._ma_tu: dict[int, str] = {}   # id tủ → mã tủ (đọc từ API)
         self.ds_tu: list[dict] = []        # tủ ảo cho ⚙ Cài đặt (mọi tủ trừ tủ thật), đọc từ API
-        self._id_ktv: set[int] = set()     # mã người dùng của các tài khoản KTV demo trong cài đặt
+        self._id_ktv: set[int] = set()     # mã người dùng của các tài khoản KTV trong cài đặt
+        self._dn_hong: dict[str, str] = {}  # tài khoản đăng nhập hỏng → lý do (không thử lại tới khi đổi cài đặt)
         loi = kiem_hop_le()
         if loi:
             self.ghi("Khai báo tình huống lỗi: " + "; ".join(loi), "loi")
@@ -212,14 +214,28 @@ class PhienThu:
 
     # ------------------------------------------------------------------ tài khoản
     def tai_khoan(self, email: str) -> TaiKhoan:
-        email = (email or "").strip().lower()
+        """Tài khoản đã đăng nhập. Đăng nhập hỏng (sai mật khẩu…) thì nhớ lại, KHÔNG thử lại tới khi đổi cài đặt —
+        vòng theo dõi gọi vài giây một lần, thử lại liên tục có thể làm tài khoản thật bị khoá."""
+        email = chuan_hoa(email)
         with self._lock:
+            hong = self._dn_hong.get(email)
             tk = self._tk.get(email)
             if tk is None:
-                tk = TaiKhoan(self.api, email, self.cfg.mat_khau)
+                tk = TaiKhoan(self.api, email, lambda e=email: self.cfg.mat_khau(e))
                 self._tk[email] = tk
+        if hong:
+            raise ApiError(0, "LOGIN_SKIPPED", hong)
         if not tk.token:
-            tk.dang_nhap()
+            try:
+                tk.dang_nhap()
+            except ApiError as e:
+                if e.status == 0 and e.code != "NO_PASSWORD":
+                    raise  # mất mạng: lần sau thử lại
+                with self._lock:
+                    self._dn_hong[email] = e.message
+                self.ghi(f"Không đăng nhập được {email}: {e.message} — bỏ qua tài khoản này tới khi sửa ⚙ Cài đặt.",
+                         "canh-bao")
+                raise
         return tk
 
     def doi_cau_hinh(self, moi: dict) -> list[str]:
@@ -240,6 +256,7 @@ class PhienThu:
             return loi
         with self._lock:
             self._tk.clear()  # mật khẩu / tài khoản có thể đã đổi
+            self._dn_hong.clear()
             self._id_ktv = set()
         if "locker_id" in moi:
             try:
@@ -247,22 +264,29 @@ class PhienThu:
             except ValueError as e:
                 return [str(e)]
         self.ghi("Đã lưu cài đặt.", "thanh-cong")
-        if moi.get("mat_khau") or "ktv" in moi:
-            threading.Thread(target=self.doc_cac_tu, daemon=True).start()  # nhãn "KTV demo" cần đăng nhập KTV
+        if moi.get("mat_khau") or moi.get("mat_khau_rieng") or "ktv" in moi:
+            threading.Thread(target=self.doc_cac_tu, daemon=True).start()  # "KTV có trong cài đặt" cần đăng nhập KTV
         return []
 
     def thu_dang_nhap(self) -> list[dict]:
         """Đăng nhập thử mọi tài khoản trong cài đặt (nút "Kiểm tra tài khoản")."""
         kq = []
-        emails = [self.cfg.get("nguoi_gui"), self.cfg.get("nguoi_nhan")] + self.cfg.get("ktv")
         with self._lock:
             self._tk.clear()
-        for email in emails:
+            self._dn_hong.clear()
+            self._id_ktv = set()
+        for email in self.cfg.cac_tai_khoan():
             try:
                 tk = self.tai_khoan(email)
-                kq.append({"email": email, "ok": True, "user_id": tk.user_id})
+                try:
+                    hs = tk.ho_so()
+                except ApiError:
+                    hs = {}
+                kq.append({"email": email, "ok": True, "user_id": tk.user_id, "ten": hs.get("fullName") or "",
+                           "vai_tro": sorted(hs.get("roles") or [])})
             except ApiError as e:
                 kq.append({"email": email, "ok": False, "loi": e.message})
+        threading.Thread(target=self.doc_cac_tu, daemon=True).start()
         return kq
 
     # ------------------------------------------------------------------ chạy / dừng
@@ -363,9 +387,14 @@ class PhienThu:
             self._tien_do(luot, f"Tủ {ten_tu} đang có máy giả lập trả lời lệnh mở ô — công cụ chỉ giữ cửa khi cần.")
         luot.moc = self._doc_moc()
         self._tien_do(luot, f"Mốc \"Báo cửa ô quên đóng sau\" hiện là {dinh_dang_giay(luot.moc)}.")
-        if kb.nut_ktv and self.ktv_tu_la_demo(luot.locker_id) is False:
-            luot.canh_bao.append(CANH_BAO_KTV_THAT)
-            self.ghi("⚠ " + CANH_BAO_KTV_THAT, "canh-bao")
+        luot.ktv_ngoai = self.ktv_tu_trong_cai_dat(luot.locker_id) is not True
+        luot.ktv_ten = (self._tu(luot.locker_id) or {}).get("ktv_ten") or ""
+        if luot.ktv_ngoai and any(k.ve_phieu for k in kb.mong_doi):
+            self._them_luu_y(luot, f"KTV phụ trách tủ{' (' + luot.ktv_ten + ')' if luot.ktv_ten else ''} chưa có tài "
+                                   "khoản trong ⚙ Cài đặt. Phiếu \"Cửa ô quên đóng\" và thông báo vẫn tới KTV đó như "
+                                   "vận hành thật, họ xử lý trên app KTV. Công cụ không thấy phiếu nên các mục kiểm về "
+                                   "phiếu chuyển sang Tự nhìn. Muốn công cụ tự theo dõi và hoàn tất phiếu: thêm tài "
+                                   "khoản KTV đó vào ⚙ Cài đặt.")
         if kb.chuan_bi != "khong" and so_do.get("acceptingOrders") is False:
             ly_do = LY_DO_KHONG_NHAN_DON.get(str(so_do.get("orderPauseReason") or "").upper(), "không nhận đơn mới")
             raise LoiChuanBi(f"Tủ {ten_tu} {ly_do} nên không tạo được đơn thử — chọn tủ khác trong ⚙ Cài đặt.")
@@ -375,8 +404,11 @@ class PhienThu:
             self._tien_do(luot, "Không cần dựng dữ liệu.")
             return
 
-        if not self.cfg.mat_khau():
-            raise LoiChuanBi("Chưa có mật khẩu tài khoản demo — bấm ⚙ Cài đặt để nhập (chỉ lưu trên máy này).")
+        can = [self.cfg.get("nguoi_gui")] + ([self.cfg.get("nguoi_nhan")] if kb.chuan_bi.startswith("gui") else [])
+        thieu = self.cfg.thieu_mat_khau(can)
+        if thieu:
+            raise LoiChuanBi("Chưa có mật khẩu cho " + ", ".join(thieu) + " — bấm ⚙ Cài đặt để nhập (chỉ lưu trên "
+                             "máy này).")
         if not _dung(_gia_tri(self.api.cai_dat_cong_khai("payment"), KHOA_GIA_LAP_TT, False)):
             raise LoiChuanBi("Admin đang TẮT \"giả lập thanh toán\" nên công cụ không tự thanh toán đơn được.")
 
@@ -391,7 +423,16 @@ class PhienThu:
         nguoi_nhan = None
         if gui:
             nguoi_nhan = self.tai_khoan(self.cfg.get("nguoi_nhan"))
-            don = chu.tao_don_gui(luot.locker_id, luot.box_id, nguoi_nhan.email, ghi_chu) or {}
+            if nguoi_nhan.user_id is not None and nguoi_nhan.user_id == chu.user_id:
+                raise LoiChuanBi("Người gửi và người nhận đang là CÙNG một tài khoản — hệ thống cấm tự gửi cho mình. "
+                                 "Đổi người nhận trong ⚙ Cài đặt.")
+            hs = nguoi_nhan.ho_so()
+            email_nhan = hs.get("email") or (nguoi_nhan.email if "@" in nguoi_nhan.email else "")
+            if not email_nhan:
+                raise LoiChuanBi(f"Tài khoản người nhận {nguoi_nhan.email} chưa có email — Lock.R gửi mã lấy hàng qua "
+                                 "email nên cần email người nhận. Thêm email cho tài khoản đó hoặc chọn người nhận khác.")
+            don = chu.tao_don_gui(luot.locker_id, luot.box_id, email_nhan, ghi_chu,
+                                  hs.get("phoneNumber"), hs.get("fullName")) or {}
         else:
             try:
                 so_gio = max(1, _so(_gia_tri(self.api.cai_dat_cong_khai("order"), "app.order.rental-min-hours", 1), 1))
@@ -408,7 +449,13 @@ class PhienThu:
         with self._lock:
             self.don_da_tao.append(ban_ghi)
         self._tien_do(luot, f"Tạo đơn {'gửi hàng' if gui else 'thuê ô'} {luot.order_code or luot.order_id}.")
-        chu.thanh_toan_gia_lap(luot.order_id)
+        try:
+            chu.thanh_toan_gia_lap(luot.order_id)
+        except ApiError as e:
+            if e.code != "PAYMENT_SIMULATION_NOT_ALLOWED":
+                raise
+            raise LoiChuanBi(f"{e.message}. Tài khoản {chu.email} cần được admin thêm vào danh sách đó — hoặc dùng "
+                             "tài khoản demo làm người gửi / người thuê. Đơn vừa tạo sẽ được huỷ khi dọn.") from e
         pin = ""
         for _ in range(8):
             don = chu.don(luot.order_id)
@@ -675,7 +722,7 @@ class PhienThu:
         r = self.nhin(luot)
         for i, k in enumerate(luot.kb.mong_doi):
             st = luot.kiem[i]
-            if not k.tu_dong or st["kq"] is not None:
+            if not self.tu_dong(luot, k) or st["kq"] is not None:
                 continue
             try:
                 if k.dat(r):
@@ -691,7 +738,7 @@ class PhienThu:
     def danh_dau(self, chi_so: int, dung: bool | None):
         """Người thử đánh dấu một kết quả tự nhìn (Đúng / Sai / bỏ đánh dấu)."""
         luot = self.luot
-        if luot is None or not (0 <= chi_so < len(luot.kiem)) or luot.kb.mong_doi[chi_so].tu_dong:
+        if luot is None or not (0 <= chi_so < len(luot.kiem)) or self.tu_dong(luot, luot.kb.mong_doi[chi_so]):
             raise ValueError("Không đánh dấu được mục này")
         st = luot.kiem[chi_so]
         st["kq"] = None if dung is None else ("dat" if dung else "truot")
@@ -748,12 +795,14 @@ class PhienThu:
         self.cua.chon_tu(locker_id, ma, tu_tra_loi=so_do.get("online") is not True)
         return so_do
 
-    def _ids_ktv_demo(self) -> set[int]:
-        """Mã người dùng các tài khoản KTV demo trong cài đặt (rỗng khi chưa có mật khẩu / chưa đăng nhập được)."""
-        if self._id_ktv or not self.cfg.mat_khau():
+    def _ids_ktv(self) -> set[int]:
+        """Mã người dùng các tài khoản KTV trong cài đặt đăng nhập được (rỗng khi chưa có mật khẩu)."""
+        if self._id_ktv:
             return set(self._id_ktv)
         ids = set()
         for email in self.cfg.get("ktv"):
+            if not self.cfg.mat_khau(email):
+                continue
             try:
                 uid = self.tai_khoan(email).user_id
             except ApiError:
@@ -764,22 +813,36 @@ class PhienThu:
             self._id_ktv = ids
         return set(ids)
 
-    def ktv_tu_la_demo(self, locker_id) -> bool | None:
-        """KTV phụ trách tủ có phải một tài khoản KTV demo trong cài đặt không (None = không biết)."""
-        tu = next((t for t in self.ds_tu if str(t["id"]) == str(locker_id)), None)
-        if tu is None:
+    def _tu(self, locker_id) -> dict | None:
+        return next((t for t in self.ds_tu if str(t["id"]) == str(locker_id)), None)
+
+    def ktv_tu_trong_cai_dat(self, locker_id) -> bool | None:
+        """KTV phụ trách tủ có tài khoản trong cài đặt (công cụ thấy và hoàn tất được phiếu) không; None = không biết."""
+        tu = self._tu(locker_id)
+        if tu is None or tu.get("ktv_co") is None:
             self.doc_cac_tu()
-            tu = next((t for t in self.ds_tu if str(t["id"]) == str(locker_id)), None)
-        return None if tu is None else tu.get("ktv_demo")
+            tu = self._tu(locker_id)
+        return None if tu is None else tu.get("ktv_co")
+
+    def _them_luu_y(self, luot: Luot, text: str):
+        with self._lock:
+            luot.luu_y.append(text)
+        self.ghi("ℹ " + text)
+
+    def tu_dong(self, luot: Luot, k) -> bool:
+        """Mục kiểm do công cụ tự chấm trong lượt này: mục về phiếu thành tự nhìn khi công cụ không thấy phiếu."""
+        return k.tu_dong and not (luot.ktv_ngoai and k.ve_phieu)
 
     def doc_cac_tu(self) -> list[dict]:
         """Danh sách tủ cho ⚙ Cài đặt: mọi tủ trừ tủ thật, kèm trạng thái để người thử chọn."""
         try:
-            ds = self.api.ds_tu() or []
+            ds = self.api.ds_tu()
         except ApiError as e:
             self.ghi(f"Chưa đọc được danh sách tủ ({e.message}).", "canh-bao")
             return list(self.ds_tu)
-        ktv = self._ids_ktv_demo()
+        if not isinstance(ds, list):
+            return list(self.ds_tu)
+        ktv = self._ids_ktv()
         out = []
         for t in ds:
             if not isinstance(t, dict) or t.get("id") is None or la_tu_that(t.get("id"), t.get("code")):
@@ -790,11 +853,12 @@ class PhienThu:
                 "status": t.get("status") or "", "nhan_don": t.get("acceptingOrders") is not False,
                 "ly_do": LY_DO_KHONG_NHAN_DON.get(str(t.get("orderPauseReason") or "").upper(), ""),
                 "online": t.get("online") is True,
-                "ktv_demo": (int(ktv_tu) in ktv) if (ktv and ktv_tu is not None) else None,
+                "ktv_ten": t.get("assignedTechnicianName") or "",
+                "ktv_co": (int(ktv_tu) in ktv) if (ktv and ktv_tu is not None) else None,
             })
             if t.get("code"):
                 self._ma_tu[int(t["id"])] = t["code"]
-        out.sort(key=lambda x: (not x["nhan_don"], x["ktv_demo"] is not True, not x["online"], x["code"] or ""))
+        out.sort(key=lambda x: (not x["nhan_don"], str(x["code"] or x["id"]).lower()))
         with self._lock:
             self.ds_tu = out
         return list(out)
@@ -823,9 +887,11 @@ class PhienThu:
                 tk = self.tai_khoan(email)
                 if tk.user_id == giao_cho:
                     return tk, p
-            raise ValueError(f"Phiếu đang giao cho KTV phụ trách tủ (mã người dùng {giao_cho}) — không phải tài khoản "
-                             "KTV demo trong ⚙ Cài đặt nên công cụ không hoàn tất thay được. Người đó tự xử lý trong "
-                             "app KTV, hoặc chọn tủ có nhãn \"KTV demo\".")
+            raise ValueError(f"Phiếu đang giao cho KTV phụ trách tủ (mã người dùng {giao_cho}) — tài khoản này chưa có "
+                             "trong ⚙ Cài đặt nên công cụ không hoàn tất thay được. KTV đó xử lý trên app KTV như "
+                             "bình thường, hoặc thêm tài khoản của họ vào ⚙ Cài đặt.")
+        if not (email_thay or self.cfg.get("ktv")):
+            raise ValueError("Chưa có tài khoản KTV nào trong ⚙ Cài đặt.")
         tk = self.tai_khoan(email_thay or self.cfg.get("ktv")[0])
         return tk, (tk.nhan_phieu(p["id"]) or p)
 
@@ -1008,11 +1074,13 @@ class PhienThu:
                        "ten_status": TEN_PHIEU.get(phieu.get("status"), phieu.get("status")),
                        "ktv": luot.phieu_ktv} if phieu else None),
             "phieu_xong": luot.phieu_xong, "kh_tb": len(luot.kh_tb), "ktv_tb": len(luot.ktv_tb),
-            "canh_bao": list(luot.canh_bao),
+            "luu_y": list(luot.luu_y), "ktv_ngoai": luot.ktv_ngoai, "ktv_ten": luot.ktv_ten,
             "chan_khi_cua_mo": luot.chan_khi_cua_mo,
             "buoc": [self.dien(luot, b) for b in kb.buoc],
             "nut_ktv": kb.nut_ktv,
-            "kiem": [{"ten": self.dien(luot, k.ten), "goi_y": self.dien(luot, k.goi_y), "tu_dong": k.tu_dong,
+            "kiem": [{"ten": self.dien(luot, k.ten), "tu_dong": self.tu_dong(luot, k),
+                      "goi_y": self.dien(luot, k.goi_y if self.tu_dong(luot, k) or not k.tu_dong
+                                         else GOI_Y_TU_NHIN_PHIEU),
                       "kq": luot.kiem[i]["kq"], "luc": luot.kiem[i]["luc"]} for i, k in enumerate(kb.mong_doi)],
             "dong_thoi_gian": list(luot.dong_thoi_gian),
         }

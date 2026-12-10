@@ -101,7 +101,7 @@ function ve() {
   conDo.hidden = !S.don_con_do;
   conDo.textContent = S.don_con_do;
 
-  if (!daMoCaiDat && !cfg.co_mat_khau) { daMoCaiDat = true; moCaiDat(true); }
+  if (!daMoCaiDat && (cfg.thieu_mat_khau || []).length) { daMoCaiDat = true; moCaiDat(true); }
   // Hộp Cài đặt mở trước khi danh sách tủ tải xong (lần đầu dùng) ⇒ vẽ lại ô chọn tủ khi danh sách về / đổi.
   if ($('#hopCaiDat').open && tuDaVe !== JSON.stringify(S.tu || [])) veChonTu($('#chonTu').value || cfg.locker_id);
 
@@ -245,6 +245,11 @@ function veKtv(L) {
   the.hidden = false;
   const p = L.phieu;
   let info;
+  if (L.ktv_ngoai) {
+    setHTML($('#ktvNoiDung'), `<div class="ktv"><div class="ktv-info"><b>Phiếu giao cho KTV phụ trách tủ${L.ktv_ten ? ' — ' + esc(L.ktv_ten) : ''}.</b>
+      <div class="muted">Họ nhận thông báo và xử lý trên app KTV như vận hành thật. Công cụ chưa có tài khoản KTV này trong ⚙ Cài đặt nên không theo dõi / bấm thay được.</div></div></div>`);
+    return;
+  }
   if (!p) info = `<b>Chưa có phiếu "Cửa ô quên đóng".</b><div class="muted">Phiếu tự tạo khi cửa mở quá mốc ${esc(thoiLuong(L.moc))} (hệ thống quét 30 giây một lần).</div>`;
   else info = `<b>Phiếu RPT-${esc(p.id)}</b> · ${esc(p.title)}<div class="muted">${esc(p.ten_status)} · thấy bằng ${esc(p.ktv)}</div>`;
   if (L.chan_khi_cua_mo === true) info += '<div style="color:var(--ok);font-weight:600;margin-top:4px">✔ Máy chủ đã chặn hoàn tất khi cửa còn mở</div>';
@@ -265,7 +270,8 @@ function veTrangThai(L) {
   setHTML(el, [
     o('Đơn', esc(L.ten_don), esc(L.order_code || '')),
     o(`Ô #${esc(L.so_o ?? '?')}`, esc(L.ten_o), esc(L.o_ly_do || ''), L.o_ly_do),
-    o('Phiếu cửa', p ? `RPT-${esc(p.id)}` : 'Chưa có', p ? esc(p.ten_status) : 'chỉ có khi cửa mở quá mốc'),
+    L.ktv_ngoai && !p ? o('Phiếu cửa', 'Xem app KTV', 'KTV phụ trách chưa có trong Cài đặt')
+      : o('Phiếu cửa', p ? `RPT-${esc(p.id)}` : 'Chưa có', p ? esc(p.ten_status) : 'chỉ có khi cửa mở quá mốc'),
     o('Thông báo "Cửa ô chưa đóng"', `Khách ${L.kh_tb} · KTV ${L.ktv_tb}`, 'mới trong lượt này'),
   ].join(''));
 }
@@ -282,7 +288,7 @@ function veCotPhai(L) {
   if (!L) {
     setHTML(cot, `<div class="card welcome">
       <h3>Bắt đầu thử</h3>
-      <div class="muted">Kiosk bên cạnh chạy đúng bản trong repo, gọi API production. Công cụ chỉ dùng tủ ảo (mọi tủ trừ tủ thật CAB-TU01) và tài khoản demo.</div>
+      <div class="muted">Kiosk bên cạnh chạy đúng bản trong repo, gọi API production. Tủ là tủ ảo (mọi tủ trừ tủ thật CAB-TU01); tài khoản, thông báo và phiếu đi như vận hành thật.</div>
       <ol>
         <li>Chọn một <b>tình huống</b> ở cột trái — công cụ tự tạo đơn, thanh toán giả lập và cấp mã.</li>
         <li>Làm theo <b>các bước</b> hiện ở đây: gõ mã trên kiosk, bấm nút như khách thật.</li>
@@ -312,8 +318,8 @@ function veCotPhai(L) {
     </ul>${L.giai_doan === 'loi' ? `<div class="err-box" style="margin-top:8px">${esc(L.loi)}</div>` : ''}</div></div>`;
   }
 
-  if ((L.canh_bao || []).length) {
-    html += L.canh_bao.map((c) => `<div class="warn-box">⚠ ${esc(c)}</div>`).join('');
+  if ((L.luu_y || []).length) {
+    html += L.luu_y.map((c) => `<div class="note run-note">ℹ ${esc(c)}</div>`).join('');
   }
 
   html += `<div class="section"><div class="section-head"><h3>Các bước</h3></div><ol class="steps">${L.buoc.map((b) => `<li>${md(b)}</li>`).join('')}</ol></div>`;
@@ -430,43 +436,61 @@ $('#btnDonDep').addEventListener('click', async () => {
 });
 
 // ------------------------------------------------------------------ cài đặt
+const VAI = { gui: 'Người gửi / người thuê', nhan: 'Người nhận', ktv: 'KTV tủ' };
+
+function dongTaiKhoan(vai, tk) {
+  const cfg = S.cau_hinh;
+  const daLuu = tk && (cfg.co_mat_khau_rieng || []).includes(tk);
+  return `<div class="acc-row" data-vai="${vai}">
+    <span class="acc-role">${VAI[vai]}</span>
+    <input class="acc-id" type="text" value="${esc(tk || '')}" placeholder="Email hoặc số điện thoại" autocomplete="off" spellcheck="false">
+    <input class="acc-pw" type="password" autocomplete="new-password"
+      placeholder="${daLuu ? 'Đã lưu — trống = giữ nguyên' : 'Trống = dùng mật khẩu chung'}">
+    ${vai === 'ktv' ? '<button type="button" class="icon-btn" data-xoa-tk title="Bỏ tài khoản KTV này" aria-label="Bỏ">✕</button>' : '<span></span>'}
+  </div>`;
+}
+
 function moCaiDat(lanDau = false) {
   const cfg = S.cau_hinh;
-  const f = $('#formCaiDat');
   veChonTu(cfg.locker_id);
-  f.nguoi_gui.value = cfg.nguoi_gui;
-  f.nguoi_nhan.value = cfg.nguoi_nhan;
-  f.ktv.value = (cfg.ktv || []).join('\n');
+  $('#dsTaiKhoan').innerHTML = dongTaiKhoan('gui', cfg.nguoi_gui) + dongTaiKhoan('nhan', cfg.nguoi_nhan)
+    + (cfg.ktv || []).map((k) => dongTaiKhoan('ktv', k)).join('');
   const mk = $('#oMatKhau');
   mk.value = '';
   mk.disabled = cfg.mat_khau_tu_bien_moi_truong;
   mk.placeholder = cfg.mat_khau_tu_bien_moi_truong ? 'Đang lấy từ biến môi trường LOCKR_DEMO_PASSWORD'
-    : cfg.co_mat_khau ? 'Đã lưu — để trống nếu không đổi' : 'Nhập mật khẩu tài khoản demo';
-  $('#caiDatGhiChu').innerHTML = (lanDau ? '<b>Lần đầu dùng:</b> nhập mật khẩu chung của tài khoản demo để công cụ tạo đơn thử. ' : '')
-    + `Cấu hình lưu ở <code>${esc(cfg.file)}</code> trên máy này. Công cụ chỉ nhận tài khoản <code>…@demo.lockr.test</code> và tủ ảo (mọi tủ trừ tủ thật).`;
+    : cfg.co_mat_khau ? 'Đã lưu — trống = giữ nguyên' : 'VD mật khẩu chung của các tài khoản demo';
+  $('#caiDatGhiChu').innerHTML = (lanDau ? '<b>Lần đầu dùng:</b> nhập tài khoản và mật khẩu để công cụ tạo đơn thử — tài khoản demo (mật khẩu chung, hỏi trưởng nhóm) hoặc tài khoản thật của bạn. ' : '')
+    + `Cấu hình lưu ở <code>${esc(cfg.file)}</code> trên máy này.`;
   $('#loiCaiDat').hidden = true;
   $('#ketQuaTaiKhoan').innerHTML = '';
   $('#hopCaiDat').showModal();
 }
 
-// Nhóm tủ theo mức thử được: thử trọn (nhận đơn + KTV demo) → phiếu tới KTV thật → không nhận đơn.
+$('#btnThemKtv').addEventListener('click', () => {
+  $('#dsTaiKhoan').insertAdjacentHTML('beforeend', dongTaiKhoan('ktv', ''));
+  const o = $('#dsTaiKhoan').querySelectorAll('.acc-id');
+  o[o.length - 1].focus();
+});
+$('#dsTaiKhoan').addEventListener('click', (e) => {
+  const nut = e.target.closest('[data-xoa-tk]');
+  if (nut) nut.closest('.acc-row').remove();
+});
+
+// Ô chọn tủ: tủ nhận đơn trước, tủ không nhận đơn (chỉ thử mã sai) sau.
 const NHOM_TU = [
-  ['tron', 'Thử trọn vẹn — nhận đơn, KTV phụ trách là tài khoản demo'],
-  ['chua-biet', 'Nhận đơn — chưa biết KTV (nhập mật khẩu demo để công cụ kiểm)'],
-  ['ktv-that', 'Nhận đơn — KTV phụ trách là người thật (phiếu quên đóng cửa tới họ)'],
+  ['nhan', 'Nhận đơn mới'],
   ['khong-don', 'Không nhận đơn mới — chỉ thử "Nhập mã sai"'],
 ];
-function nhomTu(t) {
-  if (!t.nhan_don) return 'khong-don';
-  if (t.ktv_demo === true) return 'tron';
-  return t.ktv_demo === false ? 'ktv-that' : 'chua-biet';
-}
 function moTaTu(t) {
   if (!t) return 'Chưa đọc được danh sách tủ — kiểm tra mạng rồi mở lại Cài đặt.';
   const ds = [t.online ? 'Có máy giả lập trả lời lệnh mở ô.'
     : 'Chưa có bộ điều khiển đăng ký — công cụ tự đóng vai bộ điều khiển (trả lời lệnh mở ô, báo cửa mở / đóng); thấy máy giả lập khác đang chạy cho tủ này thì công cụ nhường.'];
   if (!t.nhan_don) ds.push(`Tủ ${t.ly_do || 'không nhận đơn mới'}: chỉ chạy được "Nhập mã sai".`);
-  else if (t.ktv_demo === false) ds.push('KTV phụ trách là người thật: phiếu "Cửa ô quên đóng" và thông báo sẽ tới họ; công cụ không hoàn tất được phiếu.');
+  const ktv = `KTV phụ trách: ${t.ktv_ten || 'chưa có'}`;
+  if (t.ktv_co === true) ds.push(`${ktv} — có tài khoản trong danh sách bên dưới: công cụ tự theo dõi và hoàn tất phiếu.`);
+  else if (t.ktv_co === false) ds.push(`${ktv} — chưa có tài khoản trong danh sách bên dưới: phiếu và thông báo vẫn tới KTV đó như vận hành thật, các mục kiểm về phiếu thành Tự nhìn.`);
+  else ds.push(`${ktv}.`);
   return ds.join(' ');
 }
 let tuDaVe = '';
@@ -475,7 +499,7 @@ function veChonTu(chon) {
   tuDaVe = JSON.stringify(ds);
   const nhan = (t) => `${t.code || t.id}${t.name ? ' · ' + t.name : ''} (${t.id})${t.online ? '' : ' · công cụ làm bộ điều khiển'}`;
   let html = NHOM_TU.map(([k, ten]) => {
-    const nhom = ds.filter((t) => nhomTu(t) === k);
+    const nhom = ds.filter((t) => (t.nhan_don ? 'nhan' : 'khong-don') === k);
     return nhom.length ? `<optgroup label="${esc(ten)}">${nhom.map((t) =>
       `<option value="${t.id}" ${String(t.id) === String(chon) ? 'selected' : ''}>${esc(nhan(t))}</option>`).join('')}</optgroup>` : '';
   }).join('');
@@ -489,15 +513,21 @@ $('#chonTu').addEventListener('change', (e) => {
 
 async function luuCaiDat() {
   const f = $('#formCaiDat');
+  const dong = [...$('#dsTaiKhoan').querySelectorAll('.acc-row')].map((r) => ({
+    vai: r.dataset.vai, tk: r.querySelector('.acc-id').value.trim(), mk: r.querySelector('.acc-pw').value,
+  }));
+  const lay = (vai) => (dong.find((d) => d.vai === vai) || {}).tk || '';
   const body = {
-    locker_id: Number(f.locker_id.value), nguoi_gui: f.nguoi_gui.value, nguoi_nhan: f.nguoi_nhan.value,
-    ktv: f.ktv.value.split(/[\s,;]+/).filter(Boolean),
+    locker_id: Number(f.locker_id.value), nguoi_gui: lay('gui'), nguoi_nhan: lay('nhan'),
+    ktv: dong.filter((d) => d.vai === 'ktv' && d.tk).map((d) => d.tk),
+    mat_khau_rieng: Object.fromEntries(dong.filter((d) => d.tk && d.mk).map((d) => [d.tk, d.mk])),
   };
   if (f.mat_khau.value) body.mat_khau = f.mat_khau.value;
   try {
     const d = await post('/api/cai-dat', body);
     if (!d.ok) { $('#loiCaiDat').hidden = false; $('#loiCaiDat').textContent = d.loi_ds.join('\n'); return false; }
     f.mat_khau.value = '';
+    $('#dsTaiKhoan').querySelectorAll('.acc-pw').forEach((o) => { o.value = ''; o.placeholder = 'Đã lưu — trống = giữ nguyên'; });
     await hoi();
     return true;
   } catch (e) {
@@ -522,7 +552,9 @@ $('#btnKiemTk').addEventListener('click', async (e) => {
   try {
     const d = await post('/api/kiem-tai-khoan', {});
     $('#ketQuaTaiKhoan').innerHTML = d.ds.map((x) => x.ok
-      ? `<div class="ok">✓ ${esc(x.email)}</div>` : `<div class="bad">✕ ${esc(x.email)} — ${esc(x.loi)}</div>`).join('');
+      ? `<div class="ok">✓ ${esc(x.email)}${x.ten ? ' — ' + esc(x.ten) : ''}${(x.vai_tro || []).length ? ` <span class="muted">(${esc(x.vai_tro.join(', '))})</span>` : ''}</div>`
+      : `<div class="bad">✕ ${esc(x.email)} — ${esc(x.loi)}</div>`).join('');
+    setTimeout(() => veChonTu($('#chonTu').value), 2500); // nhãn KTV của tủ cập nhật sau khi đăng nhập KTV
   } catch (err) {
     $('#ketQuaTaiKhoan').innerHTML = `<div class="bad">${esc(err.message)}</div>`;
   }

@@ -18,11 +18,18 @@ Mỗi tình huống gồm:
   Đúng / Sai. Hàm kiểm nhận `r` (xem lớp `Nhin` trong phien_thu.py): r.don, r.o, r.cua_mo, r.da_mo, r.phieu,
   r.phieu_xong, r.kh_tb, r.ktv_tb, r.chan_khi_cua_mo, r.ma_nhan, r.qua_moc(), r.dong_lau(giay), r.co_o_nao_mo…
 - `nut_ktv`: hiện các nút "KTV thử hoàn tất khi cửa còn mở" / "KTV hoàn tất phiếu" (thay cho app KTV).
+
+Phiếu chỉ thấy được qua tài khoản KTV phụ trách tủ. Tủ có KTV chưa nằm trong ⚙ Cài đặt thì mục `Tu(...)` nào đọc
+r.phieu / r.phieu_xong / r.ktv_tb / r.chan_khi_cua_mo tự chuyển thành tự nhìn (xem `Kiem.ve_phieu`).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Callable
+
+
+# Thuộc tính của `r` (lớp Nhin) chỉ thấy được qua tài khoản KTV (phiếu, thông báo của KTV).
+THUOC_TINH_PHIEU = {"phieu", "phieu_xong", "ktv_tb", "chan_khi_cua_mo"}
 
 
 @dataclass
@@ -35,6 +42,15 @@ class Kiem:
     @property
     def tu_dong(self) -> bool:
         return self.dat is not None
+
+    @property
+    def ve_phieu(self) -> bool:
+        """Hàm kiểm đọc phiếu / thông báo của KTV — chỉ tự chấm được khi công cụ có tài khoản KTV phụ trách tủ."""
+        ten = set()
+        for ham in (self.dat, self.hong):
+            if ham is not None:
+                ten.update(ham.__code__.co_names)
+        return bool(ten & THUOC_TINH_PHIEU)
 
 
 def Tu(ten: str, dat: Callable, hong: Callable | None = None, goi_y: str = "") -> Kiem:

@@ -8,6 +8,8 @@ Thử kiosk Lock.R trên laptop, không cần Pi hay tủ thật. Bạn chọn m
 
 Bạn chỉ việc gõ mã và bấm nút trên kiosk như khách thật. Công cụ theo dõi đơn, ô, phiếu sự cố và thông báo, rồi tự chấm kết quả.
 
+**Chỉ tủ là ảo, còn lại như vận hành thật.** Đơn, mã, phiếu, thông báo trong app, email đều chạy trên production và tới đúng người: người gửi, người nhận, người thuê, KTV phụ trách tủ, admin. Dùng tài khoản của chính bạn thì điện thoại bạn nhận thông báo như khách thật.
+
 ## Chạy
 
 | Máy | Cách chạy |
@@ -23,28 +25,47 @@ Cần cài sẵn:
 
 Lần đầu chạy, công cụ tự cài thư viện (`uv sync` / `npm install`, mất 1–3 phút). Sau đó trình duyệt tự mở `http://127.0.0.1:3010`.
 
-Lần đầu mở, bảng **Cài đặt** hiện ra để bạn nhập **mật khẩu chung của tài khoản demo** (hỏi trưởng nhóm). Mật khẩu chỉ lưu trong `~/.lockr-kiosk-thu.json` trên máy bạn, ngoài repo. Có thể dùng biến môi trường `LOCKR_DEMO_PASSWORD` thay cho file.
+Lần đầu mở, bảng **Cài đặt** hiện ra để bạn chọn tài khoản dùng để thử và nhập mật khẩu (xem [Tài khoản](#tài-khoản)). Mật khẩu chỉ lưu trong `~/.lockr-kiosk-thu.json` trên máy bạn, ngoài repo, và chỉ gửi tới API đăng nhập Lock.R. Có thể dùng biến môi trường `LOCKR_DEMO_PASSWORD` thay cho mật khẩu chung.
 
 Muốn tắt: đóng cửa sổ dòng lệnh hoặc bấm `Ctrl+C`. Cửa ô đang giữ sẽ được báo đóng, kiosk tắt theo.
 
 ## An toàn
 
-- Kiosk và công cụ gọi **API production**. Mọi thao tác đi bằng tài khoản `…@demo.lockr.test`.
-- Mọi tủ trên hệ thống là **tủ ảo**, trừ **tủ thật CAB-TU01**. Công cụ **từ chối** tủ thật (theo cả id lẫn mã tủ) và tài khoản không phải demo. Mở ô ở tủ ảo là giả lập, không có cửa thật nào bật ra. Lắp thêm tủ thật ⇒ thêm vào `TU_THAT` trong `cua_o.py`.
+- Kiosk và công cụ gọi **API production**. Thông báo và phiếu là thật: tới người thật nếu tài khoản trong lượt thử là người thật.
+- Mọi tủ trên hệ thống là **tủ ảo**, trừ **tủ thật CAB-TU01**. Công cụ **từ chối** tủ thật (theo cả id lẫn mã tủ). Mở ô ở tủ ảo là giả lập, không có cửa thật nào bật ra. Lắp thêm tủ thật ⇒ thêm vào `TU_THAT` trong `cua_o.py`.
 - Không bao giờ đặt `LOCKER_ID=1` trên Pi.
 - Đơn thử có ghi chú `[Thử kiosk] …`.
 - Bảng điều khiển chỉ nghe trên `127.0.0.1`, máy khác trong mạng không vào được.
 
+## Tài khoản
+
+Trong **Cài đặt › Tài khoản dùng để thử** có ba vai:
+
+| Vai | Dùng cho | Ghi chú |
+|---|---|---|
+| **Người gửi / người thuê** | Tạo và thanh toán đơn thử | Nhận nhắc "quay lại đóng cửa" khi quên đóng. |
+| **Người nhận** | Tình huống gửi hàng | Nhận mã lấy hàng (email, thông báo). Phải khác người gửi và có email. |
+| **KTV tủ** (một hoặc nhiều, có thể để trống) | Theo dõi và hoàn tất phiếu "Cửa ô quên đóng" | Thêm tài khoản KTV phụ trách tủ thì công cụ tự chấm các mục về phiếu. |
+
+- Nhập **email hoặc số điện thoại**. Dùng được tài khoản demo `…@demo.lockr.test` hay tài khoản thật của bạn.
+- Mỗi dòng có ô **mật khẩu riêng**. Để trống thì dùng **mật khẩu chung** (VD mật khẩu chung của tài khoản demo, hỏi trưởng nhóm).
+- Tài khoản tạo bằng Google hoặc mã OTP điện thoại thường **chưa có mật khẩu**: đặt mật khẩu trong app (Tài khoản) rồi nhập lại.
+- Admin đặt danh sách **"Tài khoản được giả lập thanh toán"** thì tài khoản người gửi / người thuê phải có trong đó (Admin → Cài đặt → Thanh toán).
+- Bấm **Kiểm tra đăng nhập** để thử từng tài khoản: hiện tên và vai trò.
+
 ## Chọn tủ
 
-Trong **Cài đặt**, ô chọn tủ chia nhóm theo mức thử được:
+Ô chọn tủ trong **Cài đặt** chia hai nhóm:
 
 | Nhóm | Ý nghĩa |
 |---|---|
-| **Thử trọn vẹn** | Tủ nhận đơn, KTV phụ trách là tài khoản KTV demo trong Cài đặt: công cụ thấy và hoàn tất được phiếu "Cửa ô quên đóng". Mặc định: tủ id 800011. |
-| **KTV phụ trách là người thật** | Thử được mọi tình huống, nhưng phiếu quên đóng cửa và thông báo sẽ tới người đó. Công cụ không hoàn tất được phiếu; các mục kiểm về phiếu sẽ trượt. Khi chạy tình huống quên đóng cửa, công cụ hiện cảnh báo vàng. |
-| **Chưa biết KTV** | Chưa nhập mật khẩu demo nên công cụ chưa đăng nhập KTV để so. |
+| **Nhận đơn mới** | Thử được mọi tình huống. Mặc định: tủ id 800011. |
 | **Không nhận đơn mới** | Tủ đang bảo trì, đang lắp hoặc chưa có KTV: chỉ chạy được "Nhập mã sai". |
+
+Dưới ô chọn ghi **KTV phụ trách** tủ và người đó có tài khoản trong Cài đặt chưa:
+
+- **Có**: công cụ thấy phiếu "Cửa ô quên đóng", tự chấm các mục về phiếu, và nút **Kỹ thuật viên tủ** hoàn tất phiếu được.
+- **Chưa có**: phiếu và thông báo vẫn tới KTV đó như vận hành thật. Các mục về phiếu chuyển sang **TỰ NHÌN**: xem trên app KTV hoặc web admin rồi bấm Đúng / Sai. Phiếu do KTV đó tự hoàn tất.
 
 Ai trả lời lệnh "mở ô" của tủ:
 
@@ -112,7 +133,9 @@ Ai trả lời lệnh "mở ô" của tủ:
   Nếu vẫn hết ô, có thể ô đang kẹt vì đơn hay phiếu do người khác tạo: nhờ admin xử lý, hoặc đổi tủ trong **Cài đặt**.
 - **"Tủ này không có ô thường nào".** Tủ chỉ có ô drone / ô lớn (VD tủ id 5): chọn tủ khác.
 - **"Tủ … không nhận đơn mới".** Tủ đang bảo trì / lắp đặt / chưa có KTV: chọn tủ trong nhóm nhận đơn.
-- **Phiếu "đang giao cho KTV phụ trách tủ".** KTV đó không phải tài khoản demo trong **Cài đặt**: người đó tự xử lý phiếu trong app KTV, hoặc chọn tủ nhóm "Thử trọn vẹn". Nếu KTV đó là một tài khoản demo khác, thêm vào danh sách KTV.
+- **Phiếu "đang giao cho KTV phụ trách tủ".** KTV đó chưa có tài khoản trong **Cài đặt**: người đó tự xử lý phiếu trong app KTV. Có tài khoản KTV đó thì thêm vào danh sách KTV.
+- **"Sai tài khoản hoặc mật khẩu".** Tài khoản Google / OTP chưa có mật khẩu: đặt trong app rồi nhập lại. Công cụ không thử đăng nhập lại tài khoản hỏng cho tới khi bạn sửa Cài đặt.
+- **"chưa có trong danh sách Tài khoản được giả lập thanh toán".** Nhờ admin thêm tài khoản, hoặc dùng tài khoản demo làm người gửi / người thuê. Đơn vừa tạo được huỷ khi dọn.
 - **Đổi tủ khi còn đơn thử dở.** Công cụ dọn đơn / phiếu ở tủ cũ trước rồi mới đổi.
 - **Cổng 3002 đã có kiosk chạy sẵn** (VD từ `npm run dev`). Công cụ dùng luôn bản đó.
 - **Đổi máy chủ cho công cụ:** đặt `LOCKR_API` hoặc `LOCKR_MQTT`. Proxy `/api` của kiosk vẫn trỏ production theo `ui/vite.config.js`.
@@ -153,8 +176,8 @@ Cần một loại dữ liệu chuẩn bị mới thì thêm vào `CHUAN_BI` (ki
 | `kich_ban.py` | Danh sách tình huống: bước và kết quả mong đợi. |
 | `phien_thu.py` | Chạy một lượt: dựng dữ liệu, theo dõi, chấm, thao tác KTV, dọn đơn. |
 | `cua_o.py` | Theo dõi và giữ cửa ô qua MQTT, có "di chúc" tự đóng cửa khi công cụ chết. Đóng vai bộ điều khiển cho tủ chưa có bộ điều khiển đăng ký. Danh sách tủ thật `TU_THAT` nằm ở đây. |
-| `lockr_api.py` | Gọi API Lock.R (thư viện chuẩn, chỉ nhận tài khoản demo). |
-| `cau_hinh.py` | Đọc / lưu `~/.lockr-kiosk-thu.json`. |
+| `lockr_api.py` | Gọi API Lock.R (thư viện chuẩn): đăng nhập bằng email / số điện thoại, đơn, thanh toán giả lập, phiếu KTV. |
+| `cau_hinh.py` | Đọc / lưu `~/.lockr-kiosk-thu.json`: tủ, tài khoản, mật khẩu chung và mật khẩu riêng từng tài khoản. |
 | `web/` | Giao diện bảng điều khiển (HTML/CSS/JS thuần, không cần build). |
 | `../test_kiosk_thu.py` | Test offline: tình huống hợp lệ, hàm kiểm, giữ cửa, cấu hình, máy chủ cục bộ. |
 

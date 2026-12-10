@@ -270,6 +270,16 @@ class KichBanTest(unittest.TestCase):
     def test_khai_bao_hop_le(self):
         self.assertEqual(kich_ban.kiem_hop_le(), [])
 
+    def test_biet_muc_nao_can_tai_khoan_ktv(self):
+        self.assertTrue(kich_ban.PHIEU_TAO.ve_phieu)
+        self.assertTrue(kich_ban.KTV_DUOC_BAO.ve_phieu)
+        self.assertTrue(kich_ban.KHONG_PHIEU_SAU_DONG.ve_phieu, "hàm 'hong' đọc phiếu cũng tính")
+        self.assertFalse(kich_ban.Tay("tự nhìn").ve_phieu)
+        self.assertFalse(kich_ban.Tu("ô trống", lambda r: r.o_trong).ve_phieu)
+        co_phieu = {k.id for k in kich_ban.KICH_BAN if any(m.ve_phieu for m in k.mong_doi)}
+        self.assertNotIn("ma-sai", co_phieu)
+        self.assertIn("lay-quen-dong", co_phieu)
+
     def test_du_tinh_huong_lay_hang(self):
         ids = {k.id for k in kich_ban.KICH_BAN}
         for can in ("lay-dong-ngay", "lay-quen-dong", "lay-quen-quay-lai", "gui-dong-ngay", "gui-quen-dong",
@@ -372,12 +382,40 @@ class CauHinhTest(unittest.TestCase):
         self.assertEqual(cfg.cap_nhat({"locker_id": 4}), [])
         self.assertEqual(cfg.get("locker_id"), 4)
 
-    def test_tu_choi_tai_khoan_that_va_tu_gui(self):
+    def test_nhan_tai_khoan_that_tu_choi_sai_dinh_dang_va_tu_gui(self):
         cfg = CauHinh(self.path)
-        self.assertTrue(cfg.cap_nhat({"nguoi_gui": "ai.do@gmail.com"}))
-        self.assertTrue(cfg.cap_nhat({"ktv": ["ktv@lockr.vn"]}))
-        self.assertTrue(cfg.cap_nhat({"nguoi_nhan": cfg.get("nguoi_gui")}))
+        self.assertTrue(cfg.cap_nhat({"nguoi_gui": "khong phai email"}))
+        self.assertTrue(cfg.cap_nhat({"ktv": ["abc"]}))
+        self.assertTrue(cfg.cap_nhat({"nguoi_nhan": cfg.get("nguoi_gui").upper()}), "cùng tài khoản (khác hoa thường)")
         self.assertFalse(self.path.exists(), "lỗi thì không ghi file")
+        self.assertEqual(cfg.cap_nhat({"nguoi_gui": " Ai.Do@Example.com ", "nguoi_nhan": "090 000.0001",
+                                       "ktv": ["ktv@example.com", "ktv@example.com", ""]}), [])
+        self.assertEqual((cfg.get("nguoi_gui"), cfg.get("nguoi_nhan"), cfg.get("ktv")),
+                         ("ai.do@example.com", "0900000001", ["ktv@example.com"]))
+        self.assertEqual(cfg.cap_nhat({"ktv": []}), [], "không bắt buộc có KTV")
+
+    def test_mat_khau_rieng_tung_tai_khoan(self):
+        cfg = CauHinh(self.path)
+        gui = cfg.get("nguoi_gui")
+        self.assertEqual(cfg.cap_nhat({"mat_khau": "chung", "nguoi_nhan": "ban@example.com",
+                                       "mat_khau_rieng": {"Ban@Example.com": "rieng", gui: ""}}), [])
+        self.assertEqual(cfg.mat_khau("ban@example.com"), "rieng")
+        self.assertEqual(cfg.mat_khau(gui), "chung", "ô trống = dùng mật khẩu chung")
+        cong_khai = cfg.cong_khai()
+        self.assertEqual(cong_khai["co_mat_khau_rieng"], ["ban@example.com"])
+        self.assertNotIn("rieng", json.dumps(cong_khai).replace("co_mat_khau_rieng", ""))
+        self.assertEqual(CauHinh(self.path).mat_khau("ban@example.com"), "rieng", "đọc lại từ file")
+        # Bỏ tài khoản khỏi cài đặt ⇒ xoá luôn mật khẩu của nó khỏi file.
+        self.assertEqual(cfg.cap_nhat({"nguoi_nhan": "khac@example.com"}), [])
+        self.assertNotIn('"rieng"', self.path.read_text(encoding="utf-8"))
+
+    def test_thieu_mat_khau(self):
+        cfg = CauHinh(self.path)
+        self.assertEqual(cfg.thieu_mat_khau(), cfg.cac_tai_khoan())
+        cfg.cap_nhat({"mat_khau_rieng": {cfg.get("nguoi_gui"): "x"}})
+        self.assertNotIn(cfg.get("nguoi_gui"), cfg.thieu_mat_khau())
+        cfg.cap_nhat({"mat_khau": "chung"})
+        self.assertEqual(cfg.thieu_mat_khau(), [])
 
     def test_luu_mat_khau_nhung_khong_tra_ve(self):
         cfg = CauHinh(self.path)
@@ -453,7 +491,7 @@ class PhienThuTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in luot.kh_tb], [26170])
         self.assertEqual([t["id"] for t in luot.ktv_tb], [26168], "chỉ thông báo gắn đúng phiếu của lượt này")
 
-    def test_danh_sach_tu_bo_tu_that_va_xep_theo_muc_thu_duoc(self):
+    def test_danh_sach_tu_bo_tu_that_va_biet_ktv_co_trong_cai_dat(self):
         self.phien._id_ktv = {800011}
         self.phien.api.ds_tu.return_value = [
             {"id": 7, "code": "CAB-TU01", "acceptingOrders": True, "online": False, "assignedTechnicianId": 17},
@@ -465,11 +503,11 @@ class PhienThuTest(unittest.TestCase):
             {"id": 800011, "code": "TU-1", "acceptingOrders": True, "online": True, "assignedTechnicianId": 800011},
         ]
         ds = self.phien.doc_cac_tu()
-        self.assertEqual([t["id"] for t in ds], [800011, 4, 6, 3])
-        self.assertEqual([t["ktv_demo"] for t in ds], [True, True, False, True])
+        self.assertEqual([t["id"] for t in ds], [4, 6, 800011, 3], "tủ nhận đơn trước, rồi theo mã tủ")
+        self.assertEqual([t["ktv_co"] for t in ds], [True, False, True, True])
         self.assertEqual(ds[-1]["ly_do"], "đang bảo trì / ngừng hoạt động")
-        self.assertIs(self.phien.ktv_tu_la_demo(6), False)
-        self.assertEqual([t["id"] for t in self.phien.trang_thai()["tu"]], [800011, 4, 6, 3])
+        self.assertIs(self.phien.ktv_tu_trong_cai_dat(6), False)
+        self.assertEqual([t["id"] for t in self.phien.trang_thai()["tu"]], [4, 6, 800011, 3])
 
     def test_dong_vai_bo_dieu_khien_khi_tu_khong_online(self):
         self.phien.api.so_do_tu.return_value = {"code": "CAB-A", "online": None}
@@ -484,31 +522,85 @@ class PhienThuTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.phien.chon_tu_theo_api(7)
 
-    def _chuan_bi_toi_mat_khau(self, kb_id, ktv_demo, nhan_don=True):
+    def _chuan_bi_toi_mat_khau(self, kb_id, ktv_co, nhan_don=True):
         from phien_thu import LoiChuanBi, Luot
         self.phien.cfg.cap_nhat({"locker_id": 6})
-        self.phien.ds_tu = [{"id": 6, "code": "L6", "ktv_demo": ktv_demo, "nhan_don": nhan_don}]
+        self.phien.ds_tu = [{"id": 6, "code": "L6", "ktv_co": ktv_co, "ktv_ten": "KTV Sáu", "nhan_don": nhan_don}]
         self.phien.api.cai_dat_cong_khai.return_value = {}
         self.phien.api.so_do_tu.return_value = {"code": "L6", "online": None, "acceptingOrders": nhan_don,
                                                 "orderPauseReason": None if nhan_don else "MAINTENANCE"}
         luot = Luot(kich_ban.tim(kb_id), 1)
         with self.assertRaises(LoiChuanBi) as loi:
-            self.phien._chuan_bi(luot)  # chưa có mật khẩu demo ⇒ dừng trước khi tạo đơn
+            self.phien._chuan_bi(luot)  # chưa có mật khẩu ⇒ dừng trước khi tạo đơn
         return luot, str(loi.exception)
 
-    def test_canh_bao_khi_ktv_phu_trach_la_nguoi_that(self):
-        luot, _ = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_demo=False)
-        self.assertEqual(len(luot.canh_bao), 1)
-        self.assertIn("người thật", luot.canh_bao[0])
+    def test_ktv_ngoai_cai_dat_thi_muc_ve_phieu_thanh_tu_nhin(self):
+        luot, loi = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_co=False)
+        self.assertIn("Chưa có mật khẩu cho", loi)
+        self.assertTrue(luot.ktv_ngoai)
+        self.assertEqual(len(luot.luu_y), 1)
+        self.assertIn("KTV Sáu", luot.luu_y[0])
+        self.assertIn("như vận hành thật", luot.luu_y[0])
         self.assertTrue(self.phien.cua.tu_tra_loi, "tủ không online ⇒ công cụ đóng vai bộ điều khiển")
-        luot, _ = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_demo=True)
-        self.assertEqual(luot.canh_bao, [])
-        luot, _ = self._chuan_bi_toi_mat_khau("lay-dong-ngay", ktv_demo=False)
-        self.assertEqual(luot.canh_bao, [], "không có phiếu thì không cần cảnh báo")
+        from kich_ban import PHIEU_TAO
+        tu_dong = {k.ten: self.phien.tu_dong(luot, k) for k in luot.kb.mong_doi}
+        self.assertTrue(PHIEU_TAO.tu_dong)
+        self.assertFalse(tu_dong[PHIEU_TAO.ten], "phiếu tới KTV ngoài cài đặt ⇒ người thử tự nhìn")
+        self.assertTrue(any(tu_dong.values()), "mục không cần phiếu (đơn, ô) vẫn tự chấm")
+        self.phien.luot = luot
+        ds = self.phien.trang_thai()["luot"]["kiem"]
+        self.assertTrue(any(not k["tu_dong"] and "app KTV" in k["goi_y"] for k in ds))
+        self.phien.danh_dau(next(i for i, k in enumerate(ds) if not k["tu_dong"]), True)  # tự nhìn ⇒ bấm được
+
+        luot, _ = self._chuan_bi_toi_mat_khau("lay-quen-dong", ktv_co=True)
+        self.assertFalse(luot.ktv_ngoai)
+        self.assertEqual(luot.luu_y, [])
+        self.assertTrue(all(self.phien.tu_dong(luot, k) == k.tu_dong for k in luot.kb.mong_doi))
+
+    def test_tai_khoan_ngoai_danh_sach_gia_lap_thanh_toan_bao_ro(self):
+        from lockr_api import ApiError
+        from phien_thu import LoiChuanBi, Luot
+        p = self.phien
+        p.cfg.cap_nhat({"locker_id": 6, "mat_khau": "x"})
+        p.ds_tu = [{"id": 6, "code": "L6", "ktv_co": True, "ktv_ten": "", "nhan_don": True}]
+        p.cua.tu_tra_loi = False
+        p.api.so_do_tu.return_value = {"cells": [{"id": 61, "boxNumber": 1, "cellType": "STANDARD",
+                                                  "status": "AVAILABLE", "hwState": "CLOSED"}]}
+        p.api.cai_dat_cong_khai.return_value = {"app.payment.simulation-enabled": "true"}
+        chu = mock.Mock(email="toi@example.com", user_id=1)
+        chu.tao_don_thue.return_value = {"id": 99, "orderCode": "T99"}
+        chu.thanh_toan_gia_lap.side_effect = ApiError(
+            403, "PAYMENT_SIMULATION_NOT_ALLOWED", "Tài khoản #1 chưa có trong danh sách \"Tài khoản được giả lập\"")
+        p.tai_khoan = lambda email: chu
+        luot = Luot(kich_ban.tim("thue-cat-do"), 1)
+        with self.assertRaises(LoiChuanBi) as loi:
+            p._chuan_bi(luot)
+        self.assertIn("toi@example.com", str(loi.exception))
+        self.assertIn("tài khoản demo", str(loi.exception))
+        self.assertEqual([d["order_id"] for d in p.don_da_tao], [99], "đơn đã tạo vẫn được ghi để dọn")
 
     def test_tu_khong_nhan_don_bao_ro_ly_do(self):
-        _, loi = self._chuan_bi_toi_mat_khau("lay-dong-ngay", ktv_demo=True, nhan_don=False)
+        _, loi = self._chuan_bi_toi_mat_khau("lay-dong-ngay", ktv_co=True, nhan_don=False)
         self.assertIn("bảo trì", loi)
+
+    def test_dang_nhap_hong_khong_thu_lai_lien_tuc(self):
+        from lockr_api import ApiError
+        goi = []
+
+        def dang_nhap(tk, mk):
+            goi.append(tk)
+            raise ApiError(400, "AUTH_INVALID", "sai")
+        self.phien.api.dang_nhap.side_effect = dang_nhap
+        self.phien.doc_cac_tu = lambda: []  # đổi cài đặt sẽ đọc lại danh sách tủ — không cần ở đây
+        self.phien.cfg.cap_nhat({"mat_khau": "x"})
+        for _ in range(3):
+            with self.assertRaises(ApiError):
+                self.phien.tai_khoan("ai@example.com")
+        self.assertEqual(goi, ["ai@example.com"], "chỉ thử đăng nhập một lần")
+        self.phien.doi_cau_hinh({"mat_khau": "y"})
+        with self.assertRaises(ApiError):
+            self.phien.tai_khoan("ai@example.com")
+        self.assertEqual(goi, ["ai@example.com"] * 2, "đổi cài đặt thì thử lại")
 
     def test_trang_thai_khong_lo_mat_khau(self):
         self.phien.cfg.cap_nhat({"mat_khau": "bi-mat"})

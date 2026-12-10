@@ -1,8 +1,8 @@
 """Gọi API Lock.R cho bảng thử kiosk — chỉ dùng thư viện chuẩn.
 
-Mặc định gọi production (`https://api.locker-drone.tech`, đổi bằng biến môi trường `LOCKR_API`). Mọi thao tác
-ghi (tạo đơn, giả lập thanh toán, KTV hoàn tất phiếu) đi bằng tài khoản DEMO `…@demo.lockr.test`; tài khoản khác
-bị từ chối ngay ở đây.
+Mặc định gọi production (`https://api.locker-drone.tech`, đổi bằng biến môi trường `LOCKR_API`). Tài khoản là tài
+khoản người thử nhập trong Cài đặt — demo hay thật (email hoặc số điện thoại + mật khẩu). Công cụ chỉ đụng tới đơn
+do chính nó tạo và phiếu do lượt thử của nó gây ra.
 """
 from __future__ import annotations
 
@@ -25,8 +25,14 @@ class ApiError(Exception):
         self.message = message or code or f"HTTP {status}"
 
 
-def la_tai_khoan_demo(email: str) -> bool:
-    return bool(email) and email.strip().lower().endswith(DEMO_DOMAIN)
+def la_tai_khoan_demo(tai_khoan: str) -> bool:
+    return bool(tai_khoan) and tai_khoan.strip().lower().endswith(DEMO_DOMAIN)
+
+
+GOI_Y_DANG_NHAP = {
+    "AUTH_INVALID": "Sai tài khoản hoặc mật khẩu. Tài khoản tạo bằng Google / mã OTP điện thoại thường chưa có mật "
+                    "khẩu — đặt mật khẩu trong app (Tài khoản) rồi nhập lại.",
+}
 
 
 class Api:
@@ -87,20 +93,24 @@ class Api:
         return self.goi("POST", "/api/iot/end-rental-with-code", {"lockerId": locker_id, "code": code}) or {}
 
     # ---- Tài khoản ----
-    def dang_nhap(self, email: str, mat_khau: str) -> dict:
-        if not la_tai_khoan_demo(email):
-            raise ApiError(0, "NOT_DEMO", f"Chỉ dùng tài khoản {DEMO_DOMAIN}: {email}")
-        return self.goi("POST", "/api/auth/login", {"identifier": email.strip(), "password": mat_khau}) or {}
+    def dang_nhap(self, tai_khoan: str, mat_khau: str) -> dict:
+        if not mat_khau:
+            raise ApiError(0, "NO_PASSWORD", f"{tai_khoan}: chưa có mật khẩu — bấm ⚙ Cài đặt để nhập.")
+        try:
+            return self.goi("POST", "/api/auth/login", {"identifier": tai_khoan.strip(), "password": mat_khau}) or {}
+        except ApiError as e:
+            goi_y = GOI_Y_DANG_NHAP.get(e.code)
+            if goi_y:
+                raise ApiError(e.status, e.code, f"{tai_khoan}: {goi_y}") from None
+            raise
 
 
 class TaiKhoan:
-    """Một tài khoản demo đã đăng nhập; tự đăng nhập lại khi token hết hạn (401)."""
+    """Một tài khoản đã đăng nhập (email hoặc số điện thoại); tự đăng nhập lại khi token hết hạn (401)."""
 
-    def __init__(self, api: Api, email: str, mat_khau_fn):
-        if not la_tai_khoan_demo(email):
-            raise ApiError(0, "NOT_DEMO", f"Chỉ dùng tài khoản {DEMO_DOMAIN}: {email}")
+    def __init__(self, api: Api, tai_khoan: str, mat_khau_fn):
         self.api = api
-        self.email = email.strip().lower()
+        self.email = tai_khoan.strip()  # tên giữ cho gọn: có thể là email hoặc số điện thoại
         self._mat_khau_fn = mat_khau_fn
         self.token: str | None = None
         self.user_id: int | None = None
@@ -129,11 +139,16 @@ class TaiKhoan:
         return self.api.goi(method, path, body, self.token, query)
 
     # ---- Đơn của khách ----
-    def tao_don_gui(self, locker_id: int, box_id: int, nguoi_nhan_email: str, ghi_chu: str) -> dict:
+    def ho_so(self) -> dict:
+        """Hồ sơ của chính tài khoản: email, số điện thoại, họ tên…"""
+        return self.goi("GET", "/api/user/profile") or {}
+
+    def tao_don_gui(self, locker_id: int, box_id: int, nguoi_nhan_email: str, ghi_chu: str,
+                    nguoi_nhan_sdt: str | None = None, nguoi_nhan_ten: str | None = None) -> dict:
         return self.goi("POST", "/api/orders/send", {
             "lockerId": locker_id, "boxId": box_id,
-            "receiverEmail": nguoi_nhan_email, "receiverPhone": "0100999999",
-            "receiverName": "Người nhận (thử kiosk)", "note": ghi_chu,
+            "receiverEmail": nguoi_nhan_email, "receiverPhone": nguoi_nhan_sdt or "0100999999",
+            "receiverName": nguoi_nhan_ten or "Người nhận (thử kiosk)", "note": ghi_chu,
         })
 
     def tao_don_thue(self, locker_id: int, box_id: int, so_gio: int, ghi_chu: str) -> dict:

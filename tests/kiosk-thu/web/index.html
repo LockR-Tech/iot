@@ -119,25 +119,16 @@
           <small id="tuGhiChu"></small>
           <small>Mọi tủ trừ tủ thật CAB-TU01 — công cụ không bao giờ đụng tủ thật.</small>
         </label>
-        <label class="field">
-          <span>Mật khẩu chung của tài khoản demo</span>
-          <input type="password" name="mat_khau" id="oMatKhau" autocomplete="off" placeholder="">
-          <small>Hỏi trưởng nhóm. Chỉ lưu trong file cấu hình trên máy bạn (ngoài repo), không gửi đi đâu khác ngoài đăng nhập Lock.R.</small>
-        </label>
-        <div class="field-row">
-          <label class="field">
-            <span>Người gửi / người thuê</span>
-            <input type="email" name="nguoi_gui" required>
-          </label>
-          <label class="field">
-            <span>Người nhận</span>
-            <input type="email" name="nguoi_nhan" required>
-          </label>
+        <div class="field">
+          <span>Tài khoản dùng để thử</span>
+          <small>Tài khoản demo hay tài khoản thật của bạn đều được (email hoặc số điện thoại). Thông báo và phiếu đi tới đúng người như vận hành thật. KTV: thêm tài khoản KTV phụ trách tủ để công cụ tự theo dõi và hoàn tất phiếu.</small>
+          <div id="dsTaiKhoan" class="acc-list"></div>
+          <div><button type="button" class="btn btn-sm" id="btnThemKtv">+ Thêm KTV</button></div>
         </div>
         <label class="field">
-          <span>Tài khoản KTV tủ (mỗi dòng một tài khoản)</span>
-          <textarea name="ktv" rows="4"></textarea>
-          <small>Công cụ dùng để đọc và hoàn tất phiếu "Cửa ô quên đóng". Cần có KTV phụ trách tủ đang chọn.</small>
+          <span>Mật khẩu chung (tuỳ chọn)</span>
+          <input type="password" name="mat_khau" id="oMatKhau" autocomplete="off" placeholder="">
+          <small>Dùng cho tài khoản để trống ô mật khẩu — VD các tài khoản demo dùng chung một mật khẩu (hỏi trưởng nhóm). Mọi mật khẩu chỉ lưu trong file cấu hình trên máy bạn (ngoài repo), không gửi đi đâu khác ngoài đăng nhập Lock.R.</small>
         </label>
         <div id="ketQuaTaiKhoan" class="acc-result"></div>
         <p class="form-error" id="loiCaiDat" hidden></p>
