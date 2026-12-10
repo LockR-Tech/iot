@@ -195,6 +195,22 @@ class CuaOTest(unittest.TestCase):
         self.assertEqual(tu.lenh[-2:], [{"lenh": "giu", "o": 2, "bat": False}, {"lenh": "dong", "o": 2}])
         self.assertFalse(self.cua.tha(), "thả lần hai không làm gì")
 
+    def test_hen_chi_giu_lan_mo_duoc_nhan(self):
+        tu = self._tu_ao()
+        self.cua.hen_giu(chi_o=lambda slot: slot == 3)
+        mo(self.cua, 1)
+        self.assertNotIn({"lenh": "giu", "o": 1, "bat": True}, tu.lenh, "lần mở khác tự đóng")
+        self.assertIsNotNone(self.cua.co_hen(), "hẹn vẫn chờ")
+        mo(self.cua, 3)
+        self.assertTrue(self.cua.giu_o(3))
+        self.assertIsNone(self.cua.co_hen())
+
+    def test_hen_loi_ham_nhan_thi_giu_nhu_cu(self):
+        self._tu_ao()
+        self.cua.hen_giu(chi_o=lambda slot: 1 / 0)
+        mo(self.cua, 2)
+        self.assertTrue(self.cua.giu_o(2))
+
     def test_huy_hen_thi_cua_tu_dong(self):
         tu = self._tu_ao()
         self.cua.hen_giu()
@@ -523,10 +539,13 @@ class KichBanTest(unittest.TestCase):
     def test_bat_loi_khai_bao(self):
         sai = [kich_ban.KichBan(id="a", nhom="x", ten="a", tom_tat="", cua="mo-toang", buoc=["b"],
                                 mong_doi=[kich_ban.Tay("t")]),
-               kich_ban.KichBan(id="a", nhom="x", ten="b", tom_tat="", cua="dong-sau", buoc=[], mong_doi=[])]
+               kich_ban.KichBan(id="a", nhom="x", ten="b", tom_tat="", cua="dong-sau", buoc=[], mong_doi=[]),
+               kich_ban.KichBan(id="c", nhom="x", ten="c", tom_tat="", cua="tu-dong", buoc=["b"],
+                                mong_doi=[kich_ban.Tay("t")], giu_o=("LA",))]
         with mock.patch.object(kich_ban, "KICH_BAN", sai):
             loi = " | ".join(kich_ban.kiem_hop_le())
-        for can in ("Trùng id", "không hợp lệ", "dong_sau > 0", "thiếu bước"):
+        for can in ("Trùng id", "không hợp lệ", "dong_sau > 0", "thiếu bước", "cần giu_o", "bỏ giu_o",
+                    "trạng thái ô lạ"):
             self.assertIn(can, loi)
 
     def test_du_tinh_huong(self):
@@ -548,6 +567,13 @@ class KichBanTest(unittest.TestCase):
                 self.assertEqual(k.cua, "giu", k.id)
         quay_lai = kich_ban.tim("lay-quen-quay-lai")
         self.assertEqual((quay_lai.cua, quay_lai.dong_sau), ("dong-sau", 45))
+
+    def test_giu_dung_lan_mo_cua_tinh_huong(self):
+        """Giữ cửa theo trạng thái ô trước khi mở: lấy hàng / mở lại ô thuê = ô có đồ, bỏ hàng = ô đã giữ chỗ."""
+        can = {"lay-quen-dong": ("OCCUPIED",), "lay-quen-quay-lai": ("OCCUPIED",), "gui-quen-dong": ("RESERVED",),
+               "thue-quen-dong": ("OCCUPIED",)}
+        for k in kich_ban.KICH_BAN:
+            self.assertEqual(k.giu_o, can.get(k.id, ()), k.id)
 
     def test_lay_hang_va_dang_thue_can_chuan_bi_tren_app(self):
         for k in kich_ban.KICH_BAN:
@@ -676,6 +702,7 @@ class PhienThuTest(unittest.TestCase):
         self.phien = PhienThu(cfg=CauHinh(Path(tmp.name) / "c.json"), cua=self.cua, api=self.api)
         self.phien._kiem_gan = lambda *a: None   # luồng hỏi "tủ đã Hoạt động chưa" không cần trong test
         self.phien._theo_doi = lambda luot: None  # test gọi _mot_vong trực tiếp
+        self.phien._cho_chuan_bi = lambda luot: None  # test gọi _mot_vong_chuan_bi trực tiếp
         self.addCleanup(self.phien.tat)
 
     def _san_tu(self, locker_id=4, **tu):
@@ -752,33 +779,48 @@ class PhienThuTest(unittest.TestCase):
             p.chon_tu(7)
         self.assertEqual(p.cfg.get("locker_id"), 6)
 
-    def test_chuan_bi_roi_bat_dau_giu_o_mo_dau_tien(self):
-        """Lấy hàng quên đóng: lúc chuẩn bị cửa tự đóng; bấm Bắt đầu ⇒ ô mở đầu tiên được giữ và theo dõi."""
+    def _o(self, *o):
+        """Sơ đồ tủ máy chủ trả về: (số ô, trạng thái[, thêm])."""
+        self.api.so_do_tu.return_value = {"cells": [{"boxNumber": x[0], "status": x[1], **(x[2] if len(x) > 2 else {})}
+                                                    for x in o]}
+
+    def test_chuan_bi_roi_bat_dau_giu_lan_lay_hang(self):
+        """Lấy hàng quên đóng: lần bỏ hàng (ô đã giữ chỗ) tự đóng; chỉ lần lấy hàng (ô có đồ) được giữ và theo dõi."""
         self._san_tu()
         luot = self._luot("lay-quen-dong")
         self.assertEqual((luot.giai_doan, luot.chuan_bi_xong, luot.moc), ("chuan-bi", True, 90))
-        self.assertIsNone(self.cua.co_hen(), "lúc chuẩn bị cửa tự đóng như thường")
+        self.assertIsNotNone(self.cua.co_hen(), "hẹn giữ lần lấy hàng ngay từ lúc chuẩn bị")
         tt = self.phien.trang_thai()["luot"]
         self.assertIn("CAB-A", tt["chuan_bi"][0], "chỗ trống {tu} = mã tủ")
         self.assertTrue(any("KTV Bốn" in b for b in tt["buoc"]), "chỗ trống {ktv} = KTV phụ trách tủ")
+        self.assertTrue(tt["tu_bat_dau"])
 
-        mo(self.cua, 0)              # người gửi bỏ hàng (chuẩn bị)
-        dong(self.cua, 0)
+        self._o((3, "RESERVED"))
+        self.phien._mot_vong_chuan_bi(luot)
+        mo(self.cua, 2)              # người gửi bỏ hàng (chuẩn bị) vào ô #3 đang giữ chỗ
+        self.assertNotIn({"lenh": "giu", "o": 2, "bat": True}, self.cua.tu_ao.lenh, "bỏ hàng ⇒ cửa tự đóng")
+        self.assertIsNotNone(self.cua.co_hen(), "hẹn vẫn chờ lần lấy hàng")
+        self.assertTrue(any("việc khác" in t for t in self.log))
+        dong(self.cua, 2)
+        self._o((3, "OCCUPIED"))
+        self.phien._mot_vong_chuan_bi(luot)
+        self.assertEqual(luot.giai_doan, "chuan-bi")
         time.sleep(0.03)
         self.assertIn("GIỮ MỞ", self.phien.bat_dau())
+        self.assertIn("lấy hàng", self.phien.trang_thai()["luot"]["cua"]["mo_ta"])
         self.assertEqual(luot.giai_doan, "san-sang")
         self.assertIsNotNone(self.cua.co_hen())
         with self.assertRaises(ValueError):
             self.phien.bat_dau()
 
-        self.api.so_do_tu.return_value = {"cells": [{"boxNumber": 3, "status": "AVAILABLE"}]}
         self.phien._mot_vong(luot)
         self.assertIsNone(luot.so_o, "lần mở lúc chuẩn bị không tính")
 
-        mo(self.cua, 2)              # người nhận lấy hàng ở ô #3
+        mo(self.cua, 2)              # người nhận lấy hàng ở ô #3 (đang có đồ)
         self.assertIn({"lenh": "giu", "o": 2, "bat": True}, self.cua.tu_ao.lenh)
+        self._o((3, "AVAILABLE"))
         self.phien._mot_vong(luot)
-        self.assertEqual((luot.so_o, luot.o), (3, "AVAILABLE"))
+        self.assertEqual((luot.so_o, luot.o, luot.vong), (3, "AVAILABLE", 1))
         tt = self.phien.trang_thai()
         self.assertTrue(tt["luot"]["cua"]["mo"])
         self.assertEqual(tt["tu_ao"]["giu"]["so_o"], 3)
@@ -803,17 +845,109 @@ class PhienThuTest(unittest.TestCase):
         """Máy chủ không mở phiếu cửa quên đóng cho ô drone ⇒ lượt "quên đóng" trúng ô drone phải báo ngay."""
         self._san_tu()
         self.phien.luot = luot = Luot(kich_ban.tim("lay-quen-dong"), 1)
+        self._o((1, "OCCUPIED", {"cellType": "DRONE"}))
         self.phien._chuan_bi(luot)
         self.phien.bat_dau()
         time.sleep(0.02)
         mo(self.cua, 0)
-        self.api.so_do_tu.return_value = {"cells": [{"boxNumber": 1, "status": "AVAILABLE", "cellType": "DRONE"}]}
+        self._o((1, "AVAILABLE", {"cellType": "DRONE"}))
         self.phien._mot_vong(luot)
         self.phien._mot_vong(luot)
         self.assertEqual(luot.so_o, 1)
         canh_bao = [c for c in self.phien.trang_thai()["luot"]["luu_y"] if "ô DRONE" in c]
         self.assertEqual(len(canh_bao), 1, "báo đúng một lần")
         self.assertTrue(any(n["muc"] == "canh-bao" and "ô DRONE" in n["text"] for n in self.phien.nhat_ky))
+
+    def test_quen_bam_bat_dau_thi_lan_lay_hang_tu_bat_dau(self):
+        self._san_tu()
+        self._o((2, "OCCUPIED"))
+        luot = self._luot("lay-quen-dong")
+        mo(self.cua, 1)              # người nhận lấy hàng khi người thử chưa bấm Bắt đầu
+        self.assertTrue(self.cua.giu_o(1), "lần lấy hàng được giữ ngay")
+        self.phien._mot_vong_chuan_bi(luot)
+        self.assertEqual(luot.giai_doan, "san-sang", "tự bắt đầu")
+        self.assertTrue(self.cua.giu_o(1), "bắt đầu không thả cửa đang giữ")
+        with self.assertRaises(ValueError):
+            self.phien.bat_dau()
+        self._o((2, "AVAILABLE"))
+        self.phien._mot_vong(luot)
+        self.assertEqual((luot.so_o, luot.vong), (2, 1))
+        tt = self.phien.trang_thai()["luot"]
+        self.assertTrue(tt["cua"]["mo"], "thẻ cửa ghi MỞ dù lần mở có trước lúc bắt đầu")
+
+    def test_moi_lan_lay_hang_sau_la_mot_vong_moi(self):
+        """Vòng trước đã đóng cửa ⇒ lần lấy hàng tiếp theo lại được giữ mở, chấm lại từ đầu trên ô mới."""
+        self._san_tu()
+        self._o((3, "OCCUPIED"), (5, "RESERVED"))
+        luot = self._luot("lay-quen-dong")
+        self.phien.bat_dau()
+        mo(self.cua, 2)
+        self._o((3, "PENDING_CHECK"), (5, "RESERVED"))
+        self.phien._mot_vong(luot)
+        self.assertEqual((luot.so_o, luot.vong, luot.tung_cho_kiem), (3, 1, True))
+        self.phien.thao_tac_cua("dong")
+        dong(self.cua, 2, "nguoi-thu")
+        self.phien._mot_vong(luot)
+        self.assertIsNotNone(self.cua.co_hen(), "đóng cửa xong ⇒ hẹn giữ lần lấy hàng tiếp theo")
+
+        mo(self.cua, 4)              # bỏ hàng vào ô #5 (đã giữ chỗ): tự đóng, không thành vòng mới
+        self.assertFalse(self.cua.giu_o(4))
+        dong(self.cua, 4)
+        self._o((3, "AVAILABLE"), (5, "OCCUPIED"))
+        self.phien._mot_vong(luot)
+        self.assertEqual((luot.so_o, luot.vong), (3, 1))
+
+        mo(self.cua, 4)              # lấy hàng ở ô #5 ⇒ vòng 2
+        self.assertTrue(self.cua.giu_o(4))
+        self._o((3, "AVAILABLE"), (5, "AVAILABLE"))
+        self.phien._mot_vong(luot)
+        self.assertEqual((luot.so_o, luot.vong, luot.o, luot.tung_cho_kiem), (5, 2, "AVAILABLE", False))
+        self.assertTrue(all(k["kq"] is None for i, k in enumerate(luot.kiem) if luot.kb.mong_doi[i].tu_dong),
+                        "vòng mới chấm lại từ đầu")
+        self.assertTrue(any(e["text"].startswith("Vòng 2") for e in luot.dong_thoi_gian))
+        tt = self.phien.trang_thai()["luot"]
+        self.assertEqual(tt["vong"], 2)
+        self.assertTrue(tt["cua"]["mo"])
+        self.assertIn("vòng mới", tt["cua"]["sau"])
+
+    def test_bao_khi_may_chu_ghi_dong_luc_tu_ao_giu_mo(self):
+        """Nguồn khác báo "cửa đóng" cho tủ (VD bộ giả lập) ⇒ kiosk báo đã đóng, không có phiếu: phải nói ra."""
+        self._san_tu()
+        self._o((3, "OCCUPIED"))
+        luot = self._luot("lay-quen-dong")
+        self.phien.bat_dau()
+        mo(self.cua, 2)
+        self._o((3, "AVAILABLE", {"doorOpen": False, "hwState": "CLOSED"}))
+        self.phien._mot_vong(luot)
+        self.assertFalse(luot.bao_lech, "mới mở: máy chủ chưa kịp nhận tin cửa")
+        self.cua._giu["mo_luc"] -= phien_thu.CHO_LECH_GIAY + 1
+        self.phien._mot_vong(luot)
+        self.phien._mot_vong(luot)
+        lech = [c for c in luot.luu_y if "Máy chủ ghi cửa ô #3 ĐÓNG" in c]
+        self.assertEqual(len(lech), 1, "báo một lần")
+
+    def test_may_chu_ghi_mo_thi_khong_bao_lech(self):
+        self._san_tu()
+        self._o((3, "OCCUPIED"))
+        luot = self._luot("lay-quen-dong")
+        self.phien.bat_dau()
+        mo(self.cua, 2)
+        self.cua._giu["mo_luc"] -= phien_thu.CHO_LECH_GIAY + 1
+        self._o((3, "AVAILABLE", {"doorOpen": True, "hwState": "OPEN"}))
+        self.phien._mot_vong(luot)
+        self.assertFalse(luot.bao_lech)
+
+    def test_gui_quen_dong_chi_giu_lan_bo_hang(self):
+        self._san_tu()
+        self._o((2, "RESERVED"), (4, "OCCUPIED"))
+        luot = self._luot("gui-quen-dong")
+        self.assertEqual(luot.giai_doan, "san-sang")
+        mo(self.cua, 3)              # ô #4 đang có đồ (người khác lấy hàng) ⇒ tự đóng
+        self.assertFalse(self.cua.giu_o(3))
+        mo(self.cua, 1)              # bỏ hàng vào ô #2 ⇒ giữ
+        self.assertTrue(self.cua.giu_o(1))
+        self.phien._mot_vong(luot)
+        self.assertEqual(luot.so_o, 2)
 
     def test_quen_dong_o_thuong_khong_bao_o_drone(self):
         self._san_tu()
@@ -880,6 +1014,7 @@ class PhienThuTest(unittest.TestCase):
 
     def test_dung_luot_tha_cua(self):
         self._san_tu()
+        self._o((2, "RESERVED"))
         luot = self._luot("gui-quen-dong")
         mo(self.cua, 1)
         self.assertTrue(self.cua.dang_giu())

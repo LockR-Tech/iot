@@ -20,7 +20,11 @@ Mở **https://api.locker-drone.tech/thu-kiosk/** (hoặc bấm đúp `Chay-thu-
 2. **Chọn tình huống** ở cột trái.
 3. **Chuẩn bị** (nếu tình huống có): làm trên app và kiosk như cột phải ghi, ví dụ gửi một đơn vào tủ để có đơn lấy hàng. Lúc này cửa ô tự đóng như thường.
 4. Bấm **▶ Bắt đầu**. Tình huống không có phần chuẩn bị thì bắt đầu ngay khi chọn.
-5. Làm theo **Các bước**. Ô đầu tiên mở trên kiosk sau khi bắt đầu là ô của tình huống: bảng thử đóng cửa ô đó ngay, giữ mở (tới khi bạn bấm **Đóng cửa**) hoặc giữ một lúc rồi đóng, tuỳ tình huống. Các lần mở sau đều tự đóng như khách bình thường.
+5. Làm theo **Các bước**.
+   - Tình huống **đóng cửa ngay**: ô đầu tiên mở trên kiosk sau khi bắt đầu là ô của tình huống, cửa tự đóng sau khoảng 6 giây.
+   - Tình huống **quên đóng cửa**: bảng thử chỉ giữ cửa của đúng loại lần mở trong tình huống, nhận ra theo trạng thái ô trên máy chủ trước lúc mở: lấy hàng / mở lại ô thuê = ô **Đang dùng**, bỏ hàng = ô **Đã giữ chỗ**. Cửa được giữ mở tới khi bạn bấm **Đóng cửa**, hoặc giữ một lúc rồi tự đóng, tuỳ tình huống. Mở ô vì việc khác (VD bỏ hàng lúc chuẩn bị) thì cửa tự đóng như khách bình thường.
+   - Quên bấm **Bắt đầu** mà đã làm lần mở đó: tình huống tự bắt đầu.
+   - Đóng cửa xong mà làm lại lần mở đó (đơn khác, ô khác cũng được): bảng thử lại giữ cửa, tính là **vòng mới**, chấm lại từ đầu trên ô mới.
 6. Xem **Kết quả mong đợi**:
    - mục **TỰ KIỂM**: bảng thử tự chấm theo cửa ô và trạng thái ô (✓ đạt, ✕ sai);
    - mục **TỰ XEM**: bạn xem trên kiosk / app / web admin rồi bấm **Đúng** hoặc **Sai**. Gợi ý dưới từng mục ghi xem ở đâu.
@@ -82,7 +86,8 @@ Mỗi tủ ảo là **bộ điều khiển của tủ đó** (trên trạm thử
 - **Dải vàng "Tủ ảo chạy rồi nhưng tủ vẫn Mất kết nối".** MAC ảo của tủ chưa được gán: nhờ admin gán một lần (xem [Tủ ảo](#tủ-ảo)). Trong lúc chờ, chọn tủ khác.
 - **Chip "Tủ đang bận".** Người khác đang thử tủ này, hoặc tủ có bộ điều khiển khác đang chạy. Chọn tủ khác, hoặc chờ (tối đa ~2 phút sau khi máy kia tắt, kể cả tắt ngang).
 - **"Bộ điều khiển tủ ảo dừng bất ngờ".** Trạm thử tự bật lại trong ≤ 1 phút (khi tủ không có lượt đang chạy), hoặc bấm **Bật lại tủ ảo**. Chạy cục bộ: xem `~/.lockr-kiosk-thu/tu-ao/tu-<id>/bo-dieu-khien.log`; thiếu thư viện thì chạy `uv sync` trong thư mục `iot`.
-- **Bấm Bắt đầu rồi nhưng ô của tình huống là ô khác.** Bảng thử lấy ô mở **đầu tiên** sau khi bấm Bắt đầu. Làm xong phần chuẩn bị (cửa đã đóng) rồi mới bấm, hoặc bấm **↻ Làm lại từ đầu**.
+- **Bấm Bắt đầu rồi nhưng ô của tình huống là ô khác** (tình huống đóng cửa ngay). Bảng thử lấy ô mở **đầu tiên** sau khi bấm Bắt đầu. Làm xong phần chuẩn bị (cửa đã đóng) rồi mới bấm, hoặc bấm **↻ Làm lại từ đầu**.
+- **Ô quên đóng mà kiosk / thẻ ô báo "Đã đóng cửa".** Bảng thử báo "Máy chủ ghi cửa ô #N ĐÓNG trong khi tủ ảo vẫn giữ MỞ" khi cửa giữ mở hơn 15 giây mà máy chủ vẫn ghi đóng: có nguồn khác (VD một máy chạy bộ giả lập tủ) gửi tin cửa cho tủ này. Máy chủ chỉ nhận tin cửa của bộ điều khiển đã gán vào tủ, nên thường do tủ chưa gán MAC ảo hoặc máy chủ chưa cập nhật. Tắt nguồn đó rồi chạy lại tình huống.
 - **Dải vàng "Máy chủ đang ghi cửa #N là MỞ".** Thường do lần trước bảng thử bị tắt ngang khi đang giữ cửa. Bấm **Báo đóng ô #N**.
 - **Tủ hết ô trống.** Lấy hàng ra / kết thúc thuê các đơn cũ trên app và kiosk, hoặc nhờ admin xử lý đơn kẹt, hoặc chọn tủ khác.
 - **Cổng 3002 đã có kiosk chạy sẵn** (VD từ `npm run dev`). Công cụ dùng luôn bản đó.
@@ -104,7 +109,8 @@ Container `lockr-thu-kiosk` trên VM production chạy `bang_dieu_khien.py --tra
 Mọi tình huống nằm trong danh sách `KICH_BAN` ở cuối [`kich_ban.py`](kich_ban.py); thêm một `KichBan(...)` là giao diện tự hiện. Đầu file giải thích từng trường:
 
 - `chuan_bi`: việc làm trước khi bấm Bắt đầu (trống ⇒ bắt đầu ngay);
-- `cua`: cửa của ô mở đầu tiên sau khi bắt đầu — `tu-dong`, `giu` hoặc `dong-sau`;
+- `cua`: `tu-dong` (ô mở đầu tiên sau khi bắt đầu, tự đóng), `giu` hoặc `dong-sau`;
+- `giu_o` + `viec_giu` (bắt buộc với `giu` / `dong-sau`): trạng thái ô trước lúc mở của lần mở cần giữ (`OCCUPIED`, `RESERVED`…) và tên việc đó;
 - `buoc`: các bước, có chỗ trống `{tu}`, `{o}`, `{moc}`, `{ktv}`, `{ma_sai}`;
 - `mong_doi`: `Tu(...)` cho mục bảng thử tự chấm, `Tay(...)` cho mục người thử tự xem.
 

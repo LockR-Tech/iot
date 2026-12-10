@@ -5,10 +5,15 @@ kiosk ảo như khách. Công cụ chỉ là phần cứng của tủ (khoá, c�
 
 Mỗi tình huống gồm:
 - `chuan_bi`: việc làm TRƯỚC khi bấm "Bắt đầu" (lúc này cửa tự đóng như thường). Trống ⇒ bắt đầu ngay khi chọn.
-- `cua`: cửa của ô mở ĐẦU TIÊN sau khi bắt đầu — các lần mở sau luôn tự đóng như khách bình thường:
-    "tu-dong"  — tự đóng khoảng 6 giây sau khi mở = khách đóng cửa ngay;
+- `cua`: cửa của ô mở trong tình huống:
+    "tu-dong"  — tự đóng khoảng 6 giây sau khi mở = khách đóng cửa ngay (ô mở ĐẦU TIÊN sau khi bắt đầu là ô của
+                 tình huống);
     "giu"      — giữ MỞ tới khi người thử bấm "Đóng cửa" (tối đa 15 phút) = khách quên đóng;
     "dong-sau" — giữ mở `dong_sau` giây rồi tự đóng = khách quên rồi quay lại đóng.
+- `giu_o` (bắt buộc với "giu" / "dong-sau"): trạng thái ô TRƯỚC khi mở của lần mở cần giữ — "OCCUPIED" = mở ô có đồ
+  (lấy hàng, mở lại ô thuê), "RESERVED" = mở ô đã giữ chỗ (bỏ hàng). Mở ô vì việc khác (VD bỏ hàng lúc chuẩn bị) thì
+  cửa tự đóng như thường. Lần mở khớp lúc còn chuẩn bị ⇒ tự bắt đầu; mỗi lần mở khớp sau khi cửa đã đóng ⇒ một vòng
+  mới trên ô đó. `viec_giu`: tên việc đó cho người thử đọc ("mở ô lấy hàng").
 - `buoc`: việc làm sau khi bắt đầu, theo thứ tự.
 - `mong_doi`: kết quả cần thấy. `Tu(...)` công cụ tự chấm theo cửa ô và trạng thái ô (dữ liệu công khai của tủ);
   `Tay(...)` người thử tự xem trên kiosk / app / web admin rồi bấm Đúng / Sai. Hàm kiểm nhận `r` (lớp `Nhin` trong
@@ -56,9 +61,15 @@ class KichBan:
     dong_sau: int = 0
     thoi_gian: str = ""
     nhan: list[str] = field(default_factory=list)
+    giu_o: tuple[str, ...] = ()
+    viec_giu: str = ""
 
 
 CUA = {"tu-dong", "giu", "dong-sau"}
+TRANG_THAI_O = {"AVAILABLE", "RESERVED", "OCCUPIED", "PENDING_CHECK", "FAULT", "OUT_OF_SERVICE", "MAINTENANCE"}
+LAY = {"giu_o": ("OCCUPIED",), "viec_giu": "mở ô lấy hàng"}
+BO = {"giu_o": ("RESERVED",), "viec_giu": "mở ô bỏ hàng"}
+MO_LAI_THUE = {"giu_o": ("OCCUPIED",), "viec_giu": "mở lại ô đang thuê"}
 
 # ---------------------------------------------------------------- việc làm trên app (tài khoản thật / demo)
 APP_GUI = ("App, tài khoản **người gửi**: **Gửi hàng** → tủ **{tu}** → người nhận là một tài khoản KHÁC → thanh toán "
@@ -145,7 +156,7 @@ KICH_BAN: list[KichBan] = [
         id="lay-quen-dong", nhom="Lấy hàng", thoi_gian="≈ 4 phút", nhan=["Quên đóng cửa", "Phiếu KTV"],
         ten="Lấy hàng rồi QUÊN đóng cửa",
         tom_tat="Cửa ô mở quá mốc ⇒ kiosk nhắc, hệ thống tạo phiếu cho KTV tủ, ô chờ KTV kiểm tra rồi mới dùng lại.",
-        chuan_bi=CHUAN_BI_LAY, cua="giu",
+        chuan_bi=CHUAN_BI_LAY, cua="giu", **LAY,
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã lấy hàng** (app người nhận).",
             "Đừng làm gì thêm: bảng thử giữ cửa ô MỞ (khách quên đóng).",
@@ -173,7 +184,7 @@ KICH_BAN: list[KichBan] = [
         id="lay-quen-quay-lai", nhom="Lấy hàng", thoi_gian="≈ 4 phút", nhan=["Quên rồi đóng trước mốc"],
         ten="Lấy hàng, quên đóng rồi quay lại đóng trước mốc",
         tom_tat="Cửa mở 45 giây rồi mới đóng (trước mốc) ⇒ kiosk nhắc rồi thôi, không có phiếu.",
-        chuan_bi=CHUAN_BI_LAY, cua="dong-sau", dong_sau=45,
+        chuan_bi=CHUAN_BI_LAY, cua="dong-sau", dong_sau=45, **LAY,
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã lấy hàng** (app người nhận).",
             "Bảng thử giữ cửa mở 45 giây rồi tự đóng (khách quay lại đóng).",
@@ -214,7 +225,7 @@ KICH_BAN: list[KichBan] = [
         ten="Bỏ hàng rồi QUÊN đóng cửa",
         tom_tat="Ô đang có đồ mà cửa mở quá mốc ⇒ phiếu cho KTV, người gửi được nhắc, người nhận vẫn lấy được; "
                 "lấy xong ô chờ KTV kiểm tra.",
-        cua="giu",
+        cua="giu", **BO,
         buoc=[
             APP_GUI,
             "Kiosk: **Mở tủ** → gõ **mã gửi hàng** → **Đã bỏ hàng xong**.",
@@ -287,7 +298,7 @@ KICH_BAN: list[KichBan] = [
         id="thue-quen-dong", nhom="Thuê ô", thoi_gian="≈ 4 phút", nhan=["Quên đóng cửa", "Ô có đồ", "Phiếu KTV"],
         ten="Thuê ô: mở lại lấy đồ rồi QUÊN đóng cửa",
         tom_tat="Mở lại ô thuê không kết thúc lượt thuê; cửa mở quá mốc ⇒ phiếu cho KTV, người thuê được nhắc.",
-        chuan_bi=CHUAN_BI_DANG_THUE, cua="giu",
+        chuan_bi=CHUAN_BI_DANG_THUE, cua="giu", **MO_LAI_THUE,
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã thuê**.",
             "Kiosk hỏi kết thúc hay dùng tiếp ⇒ bấm **Chỉ lấy/cất đồ — tiếp tục thuê** (nút dưới).",
@@ -346,7 +357,8 @@ def tim(kich_ban_id: str) -> KichBan | None:
 
 
 def kiem_hop_le():
-    """Lỗi khai báo (để test bắt): trùng id, cửa không hợp lệ, thiếu bước / kết quả, đóng sau mà không có số giây."""
+    """Lỗi khai báo (để test bắt): trùng id, cửa không hợp lệ, thiếu bước / kết quả, đóng sau mà không có số giây,
+    giữ cửa mà không nói giữ lần mở nào."""
     loi = []
     ids = [k.id for k in KICH_BAN]
     if len(ids) != len(set(ids)):
@@ -358,4 +370,10 @@ def kiem_hop_le():
             loi.append(f"{k.id}: 'dong-sau' cần dong_sau > 0")
         if not k.buoc or not k.mong_doi:
             loi.append(f"{k.id}: thiếu bước hoặc kết quả mong đợi")
+        if k.cua in ("giu", "dong-sau") and not (k.giu_o and k.viec_giu):
+            loi.append(f"{k.id}: '{k.cua}' cần giu_o + viec_giu (giữ lần mở nào)")
+        if k.cua == "tu-dong" and k.giu_o:
+            loi.append(f"{k.id}: 'tu-dong' không giữ cửa — bỏ giu_o")
+        if not set(k.giu_o) <= TRANG_THAI_O:
+            loi.append(f"{k.id}: giu_o có trạng thái ô lạ {sorted(set(k.giu_o) - TRANG_THAI_O)}")
     return loi
