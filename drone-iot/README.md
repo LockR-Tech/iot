@@ -19,6 +19,7 @@ bằng khoá của chính drone này; thiếu `DEVICE_KEY` thì mọi lệnh gia
 | `main.py` | vòng lặp chính: mỗi giây dựng một bản tin và gửi (hoặc in với `--print`) |
 | `lockr_drone/mavlink_reader.py` | luồng đọc MAVLink; tự mở lại cổng, tự xin lại tần suất message |
 | `lockr_drone/state.py` | gom message, đổi đơn vị, ghi thời điểm từng nhóm số đo |
+| `lockr_drone/battery.py` | ước tính % pin theo điện áp khi Pixhawk không báo % (F1-G25) |
 | `lockr_drone/telemetry.py` | dựng payload schemaVersion 1 |
 | `lockr_drone/mqtt_publisher.py` | MQTT 5 + TLS, Last Will, ký bản tin |
 | `lockr_drone/signing.py` | chữ ký HMAC |
@@ -47,6 +48,13 @@ User chạy bridge phải thuộc nhóm `dialout` (`id -nG`). Tháo cánh quạt
 .venv/bin/python watch.py --seconds 15        # ở cửa sổ khác: nghe lại + kiểm chữ ký
 ```
 
+## Pin: % do Pixhawk báo hay Pi ước tính
+
+Pixhawk chỉ báo % pin khi đã đặt `BATT_MONITOR` + `BATT_CAPACITY` (và ArduPilot coi pin đầy lúc khởi động). Không có số đó thì Pi tự ước tính % theo điện áp pack: mỗi cell 4,2 V = đầy, 3,5 V = cạn, nội suy theo đường xả LiPo. Đặt số cell bằng `BATTERY_CELLS` trong `.env` (S550-07: pin 4S ⇒ `BATTERY_CELLS=4`, 16,8 V → 14,0 V).
+
+- Bản tin ghi `battery.percentSource`: `AUTOPILOT` (Pixhawk báo) · `VOLTAGE_ESTIMATE` (Pi ước tính) · `null` (không biết). Admin hiện số ước tính kèm "≈".
+- Chỉ cắm USB (điện áp ~0 V) hoặc điện áp vô lý với số cell (đặt sai `BATTERY_CELLS`) ⇒ không đoán, `percent = null`.
+- Lúc bay dòng lớn làm điện áp tụt ⇒ số ước tính thấp hơn thực tế; đo lúc drone đứng yên mới sát. Kiểm nhanh: `main.py --print` rồi so `voltageV` với đồng hồ đo pin.
 ## Tự chạy khi Pi bật
 
 ```bash

@@ -8,6 +8,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from lockr_drone import battery
+
 # MAV_LANDED_STATE
 LANDED_STATES = {1: "ON_GROUND", 2: "IN_AIR", 3: "TAKEOFF", 4: "LANDING"}
 # MAV_STATE
@@ -37,8 +39,10 @@ class Group:
 
 
 class DroneState:
-    def __init__(self):
+    def __init__(self, battery_cells: int = 4):
         self._lock = threading.Lock()
+        # Số cell pin LiPo — để ước tính % theo điện áp khi autopilot không báo % (F1-G25).
+        self.battery_cells = battery_cells
         self.serial_open = False
         self.last_heartbeat_at: float | None = None
         self.autopilot_sysid: int | None = None
@@ -84,10 +88,15 @@ class DroneState:
                     satellites=None if msg.satellites_visible == 255 else msg.satellites_visible,
                 )
             elif kind == "SYS_STATUS":
+                voltage = None if msg.voltage_battery == 65535 else round(msg.voltage_battery / 1000, 2)
+                percent, source = battery.resolve(
+                    None if msg.battery_remaining < 0 else msg.battery_remaining, voltage, self.battery_cells)
                 self.battery.set(
                     now,
-                    percent=None if msg.battery_remaining < 0 else msg.battery_remaining,
-                    voltageV=None if msg.voltage_battery == 65535 else round(msg.voltage_battery / 1000, 2),
+                    percent=percent,
+                    # AUTOPILOT = Pixhawk tự báo · VOLTAGE_ESTIMATE = Pi ước tính theo điện áp · null = không biết.
+                    percentSource=source,
+                    voltageV=voltage,
                     currentA=None if msg.current_battery < 0 else round(msg.current_battery / 100, 2),
                 )
             elif kind == "VFR_HUD":

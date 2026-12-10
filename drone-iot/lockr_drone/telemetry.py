@@ -11,7 +11,8 @@ SCHEMA_VERSION = 1
 GROUP_FIELDS = {
     "position": ("lat", "lng", "relativeAltM", "headingDeg"),
     "gps": ("fixType", "satellites"),
-    "battery": ("percent", "voltageV", "currentA"),
+    # percentSource: AUTOPILOT | VOLTAGE_ESTIMATE (Pi ước tính theo điện áp, F1-G25) | null.
+    "battery": ("percent", "percentSource", "voltageV", "currentA"),
     "velocity": ("groundSpeedMs", "climbMs"),
     "flight": ("mode", "armed", "systemStatus"),
     "landed": ("landedState",),

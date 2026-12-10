@@ -61,8 +61,10 @@ class Settings:
     delivery_max_requests: int = 3            # số lần gửi MARKER_DETECTED tối đa mỗi lần tiếp cận
     delivery_lid_timeout_s: float = 180.0     # chờ tủ báo nắp đã mở sau khi backend đã gửi lệnh
     target_poll_s: float = 10.0               # chưa có nhiệm vụ: hỏi backend mỗi chừng này giây
+    # ─── Pin (F1-G25, xem battery.py) ───
+    battery_cells: int = 4                    # số cell LiPo nối tiếp (S550-07: 4S = 16,8 V đầy, 14,0 V cạn)
     # ─── Servo nhả hàng (xem release.py; đấu nối ở servo.py) ───
-    servo_release_enabled: bool = False       # tắt ⇒ đơn DEMO giả lập nhả hàng như trước, giao thật báo lỗi
+    servo_release_enabled: bool = False      # tắt ⇒ đơn DEMO giả lập nhả hàng như trước, giao thật báo lỗi
     servo_gpio_pin: int = 18                  # BCM; 18 = chân vật lý 12
     servo_open_angle: float = 180.0           # góc mở chốt thả kiện (mở hết hành trình)
     servo_lock_angle: float = 0.0             # góc khoá chốt giữ kiện
@@ -110,6 +112,7 @@ class Settings:
             delivery_max_requests=int(os.getenv("DELIVERY_MAX_REQUESTS", 3)),
             delivery_lid_timeout_s=_float("DELIVERY_LID_TIMEOUT_S", 180),
             target_poll_s=_float("TARGET_POLL_S", 10),
+            battery_cells=int(os.getenv("BATTERY_CELLS", 4)),
             servo_release_enabled=_bool("SERVO_RELEASE_ENABLED", False),
             servo_gpio_pin=int(os.getenv("SERVO_GPIO_PIN", 18)),
             servo_open_angle=_float("SERVO_OPEN_ANGLE", 180),
@@ -157,6 +160,8 @@ class Settings:
             problems.append("CAMERA_PUBLIC_URL phải là https://…")
         if self.camera_tunnel not in ("off", "quick"):
             problems.append("CAMERA_TUNNEL chỉ nhận off hoặc quick")
+        if not 1 <= self.battery_cells <= 12:
+            problems.append("BATTERY_CELLS phải trong 1..12 (pin 4S thì đặt 4)")
         if self.servo_release_enabled:
             for name, angle in (("SERVO_OPEN_ANGLE", self.servo_open_angle), ("SERVO_LOCK_ANGLE", self.servo_lock_angle)):
                 if not 0 <= angle <= 180:
