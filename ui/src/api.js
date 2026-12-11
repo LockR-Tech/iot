@@ -117,3 +117,7 @@ export const getMqttConfig     = ()                   => loc('GET', '/config/mqt
 export const saveMqttConfig    = (cfg)                => loc('POST', '/config/mqtt', cfg);
 export const clearCabinetSetup = ()                   => loc('POST', '/setup/clear');
 export const healthCheck       = ()                   => loc('GET', '/health');
+// Màn kiosk admin chọn từ web; `showing` = màn đang hiện (customer | status | maintenance | setup).
+export const getKioskDisplay   = (showing)            => loc('GET', `/kiosk/display${showing ? `?showing=${encodeURIComponent(showing)}` : ''}`);
+// Wi-Fi đang dùng của Pi (màn trạng thái kỹ thuật).
+export const getNetwork        = ()                   => loc('GET', '/network');

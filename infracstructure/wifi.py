@@ -6,11 +6,19 @@
   người đang bấm bị cắt): thử mạng mới, không có IP / không tới được gateway trong thời hạn ⇒ tự quay
   về mạng cũ; kết quả ghi ra file để bảng hiện lại khi vào được Pi.
 
+Admin web cũng điều khiển Wi-Fi từ xa qua lệnh MQTT `cabinet/{lockerId}/command/wifi` (mqtt-contract
+§ 2.1): xem mạng đang dùng + độ mạnh sóng, chuyển mạng, lưu/xoá mạng, bật tự chuyển sang mạng mạnh hơn
+(`services/wifi_auto.py`). Mật khẩu gửi qua broker được mã hoá bằng khoá RSA riêng của Pi (`WifiSecret`).
+
 Mọi lệnh truyền tham số dạng danh sách (không qua shell); tên mạng/mật khẩu được kiểm tra trước.
 """
+import base64
 import json
+import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -21,6 +29,8 @@ logger = get_logger("Wifi")
 IFACE = "wlan0"
 SWITCH_SCRIPT = str(Path(__file__).parent.parent / "scripts" / "wifi_switch.py")
 RESULT_FILE = str(Path(__file__).parent.parent / "config" / "wifi_switch_result.json")
+KEY_FILE = str(Path(__file__).parent.parent / "config" / "wifi_key.pem")
+SWITCH_TRIGGERS = ("manual", "admin", "auto")
 _PRINTABLE = re.compile(r"^[^\x00-\x1f\x7f]+$")
 
 
@@ -40,6 +50,15 @@ def _split_terse(line: str) -> list:
             cur.append(ch)
     parts.append("".join(cur))
     return parts
+
+
+def _band(freq: str):
+    """`2462 MHz` ⇒ `2.4 GHz`; `5180 MHz` ⇒ `5 GHz`."""
+    digits = "".join(ch for ch in freq if ch.isdigit())
+    if not digits:
+        return None
+    mhz = int(digits)
+    return "2.4 GHz" if mhz < 3000 else "5 GHz" if mhz < 5925 else "6 GHz"
 
 
 def check_ssid(ssid) -> str:
@@ -64,11 +83,15 @@ def check_priority(priority) -> int:
 
 class WifiManager:
     def __init__(self, run: Optional[Callable] = None, iface: str = IFACE,
-                 switch_script: str = SWITCH_SCRIPT, result_file: str = RESULT_FILE):
+                 switch_script: str = SWITCH_SCRIPT, result_file: str = RESULT_FILE,
+                 clock: Callable[[], float] = time.monotonic):
         self._run = run or subprocess.run
         self.iface = iface
         self.switch_script = switch_script
         self.result_file = result_file
+        # Lúc (time.monotonic) lần chuyển mạng gần nhất bắt đầu — bộ tự chuyển chờ hết thời gian nghỉ.
+        self.last_switch_started = None
+        self._clock = clock
 
     def _nmcli(self, *args, sudo: bool = False, timeout: int = 30) -> str:
         cmd = (["sudo", "-n"] if sudo else []) + ["nmcli", *args]
@@ -123,6 +146,57 @@ class WifiManager:
                 out.append({"ssid": ssid, "signal": int(signal) if signal.isdigit() else 0, "security": security})
         return sorted(out, key=lambda n: -n["signal"])
 
+    def visible(self, rescan: bool = False) -> list:
+        """Mạng đang nhìn thấy, mỗi SSID một dòng (giữ sóng mạnh nhất), mạng đang dùng rồi mạnh trước.
+
+        `rescan=False` đọc danh sách NetworkManager đang giữ (không làm rớt sóng, dùng cho heartbeat);
+        `True` bắt quét lại (vài giây)."""
+        best = {}
+        for line in self._nmcli("-t", "-f", "IN-USE,SSID,SIGNAL,CHAN,FREQ,SECURITY", "device", "wifi", "list",
+                                "--rescan", "yes" if rescan else "no", timeout=40 if rescan else 15).splitlines():
+            in_use, ssid, signal, chan, freq, security = (_split_terse(line) + [""] * 6)[:6]
+            if not ssid:
+                continue
+            net = {"ssid": ssid, "signal": int(signal) if signal.isdigit() else 0,
+                   "channel": int(chan) if chan.isdigit() else None,
+                   "band": _band(freq), "security": security, "inUse": in_use.strip() == "*"}
+            old = best.get(ssid)
+            if old is None or net["inUse"] or (not old["inUse"] and net["signal"] > old["signal"]):
+                best[ssid] = net
+        return sorted(best.values(), key=lambda n: (not n["inUse"], -n["signal"]))
+
+    def brief(self) -> dict:
+        """Mạng đang dùng, gọn (2 lệnh nmcli, không quét lại) — gửi kèm heartbeat cho admin web."""
+        connection, ip = "", ""
+        try:
+            for line in self._nmcli("-t", "-f", "GENERAL.CONNECTION,IP4.ADDRESS", "device", "show",
+                                    self.iface, timeout=10).splitlines():
+                key, value = (line.split(":", 1) + [""])[:2]
+                if key == "GENERAL.CONNECTION":
+                    connection = value.strip()
+                elif key.startswith("IP4.ADDRESS") and not ip:
+                    ip = value.split("/")[0].strip()
+        except RuntimeError:
+            pass
+        current = None
+        try:
+            current = next((n for n in self.visible() if n["inUse"]), None)
+        except RuntimeError:
+            pass
+        return {"connected": bool(connection) or current is not None,
+                "connection": connection or None,
+                "ssid": current["ssid"] if current else None,
+                "signal": current["signal"] if current else None,
+                "band": current["band"] if current else None,
+                "channel": current["channel"] if current else None,
+                "ip": ip or None}
+
+    def last_switch(self):
+        try:
+            return json.loads(Path(self.result_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
     # ─── ghi ───
 
     def add(self, ssid, password=None, priority: int = 10) -> dict:
@@ -154,8 +228,12 @@ class WifiManager:
         logger.warning(f"Wi-Fi '{name}' deleted")
         return {"deleted": name}
 
-    def switch(self, name) -> dict:
-        """Chuyển sang mạng `name`, tự quay về mạng đang dùng nếu không vào được. Chạy tách rời."""
+    def switch(self, name, trigger: str = "manual") -> dict:
+        """Chuyển sang mạng `name`, tự quay về mạng đang dùng nếu không vào được. Chạy tách rời.
+
+        `trigger`: manual (bảng /service) · admin (admin web qua MQTT) · auto (tự chuyển sang mạng mạnh hơn)."""
+        if trigger not in SWITCH_TRIGGERS:
+            trigger = "manual"
         self._known(name)
         current = next((n["name"] for n in self.saved() if n["active"]), None)
         if current == name:
@@ -168,17 +246,68 @@ class WifiManager:
             pass
         try:
             done = self._run(["sudo", "-n", "systemd-run", "--collect", "--quiet", "--unit", "lockr-wifi-switch",
-                              "python3", self.switch_script, name, current, self.result_file],
+                              "python3", self.switch_script, name, current, self.result_file, "45", trigger],
                              capture_output=True, text=True, timeout=15)
         except (OSError, subprocess.SubprocessError) as e:
             raise RuntimeError(f"Không chạy được lệnh chuyển mạng: {e}")
         if done.returncode != 0:
             raise RuntimeError((done.stderr or f"systemd-run lỗi {done.returncode}").strip())
-        logger.warning(f"Wi-Fi switch {current} -> {name} started (auto-revert)")
-        return {"switching": True, "from": current, "to": name}
+        self.last_switch_started = self._clock()
+        logger.warning(f"Wi-Fi switch {current} -> {name} started by {trigger} (auto-revert)")
+        return {"switching": True, "from": current, "to": name, "trigger": trigger}
 
     def _known(self, name) -> dict:
         net = next((n for n in self.saved() if n["name"] == name), None)
         if net is None:
             raise KeyError(f"Không có mạng đã lưu tên {name}")
         return net
+
+
+class WifiSecret:
+    """Khoá RSA-2048 riêng của Pi để admin web gửi mật khẩu Wi-Fi qua broker MQTT mà không lộ.
+
+    Pi gửi khoá công khai (SPKI DER, base64) trong kết quả lệnh `wifi` `status`; iot-service mã hoá mật khẩu
+    bằng RSA-OAEP (SHA-256, MGF1 SHA-256) và gửi `passwordEnc`. Khoá bí mật nằm ở `config/wifi_key.pem`
+    (quyền 600, không commit), tạo lần đầu cần dùng.
+    """
+
+    def __init__(self, key_file: str = KEY_FILE):
+        self.key_file = key_file
+        self._key = None
+        self._lock = threading.Lock()
+
+    def _private_key(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        with self._lock:
+            if self._key is None:
+                path = Path(self.key_file)
+                try:
+                    self._key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+                except (OSError, ValueError):
+                    self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                    pem = self._key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                  serialization.NoEncryption())
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(pem)
+                    logger.warning(f"Wi-Fi key pair created at {path}")
+            return self._key
+
+    def public_key_b64(self) -> str:
+        from cryptography.hazmat.primitives import serialization
+        der = self._private_key().public_key().public_bytes(serialization.Encoding.DER,
+                                                            serialization.PublicFormat.SubjectPublicKeyInfo)
+        return base64.b64encode(der).decode("ascii")
+
+    def decrypt(self, token) -> str:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        try:
+            raw = base64.b64decode(token, validate=True)
+            plain = self._private_key().decrypt(raw, padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                                                                  algorithm=hashes.SHA256(), label=None))
+            return plain.decode("utf-8")
+        except Exception:
+            raise ValueError("Không giải mã được mật khẩu Wi-Fi — tải lại trang rồi nhập lại")

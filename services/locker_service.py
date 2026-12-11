@@ -45,6 +45,8 @@ class LockerService:
         cabinet/{lockerId}/command/open/result        → backend (khớp commandId)
         cabinet/{lockerId}/command/restart            ← backend (KTV khởi động lại bộ điều khiển)
         cabinet/{lockerId}/command/restart/result     → backend (ACCEPTED rồi tiến trình thoát)
+        cabinet/{lockerId}/command/wifi|kiosk         ← backend (admin: Wi-Fi của Pi, màn hình kiosk)
+        cabinet/{lockerId}/command/wifi|kiosk/result  → backend
         cabinet/{lockerId}/locker/{slotIndex}/status  → backend (sự kiện cửa)
         iot/{mac}/command/setup|clear-setup           ← backend (admin gán tủ)
         iot/{mac}/discovery/start                     ← backend
@@ -56,7 +58,8 @@ class LockerService:
                  discovery_service=None,
                  exit_process: Optional[Callable[[int], None]] = None,
                  lids: Optional[dict] = None,
-                 command_journal_file: Optional[str] = None):
+                 command_journal_file: Optional[str] = None,
+                 wifi=None, wifi_secret=None, wifi_auto=None, kiosk=None):
         self.mqtt = mqtt_client
         self.hw = hardware_controller
         self.serial = serial_manager
@@ -73,6 +76,12 @@ class LockerService:
         # Lệnh phần cứng chạy tuần tự trên một luồng riêng: một lần mở mất ~3 s,
         # chạy thẳng trong callback MQTT sẽ chặn cả vòng lặp mạng của paho.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LockerCmd")
+        # Wi-Fi (quét sóng vài giây) và kiosk chạy hàng đợi riêng: không bắt lệnh mở ô của khách chờ.
+        self._net_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="NetCmd")
+        self.wifi = wifi                # infracstructure.wifi.WifiManager — None khi máy không có nmcli
+        self.wifi_secret = wifi_secret  # WifiSecret — giải mã mật khẩu admin gửi
+        self.wifi_auto = wifi_auto      # services.wifi_auto.WifiAutoSwitcher
+        self.kiosk = kiosk              # services.kiosk_display.KioskDisplay
 
         # Lệnh nắp drone và lệnh mở cửa ô đã nhận theo commandId: kết quả đã gửi, hoặc "đang chạy". Ghi ra
         # `command_journal_file` (main.py: COMMAND_JOURNAL_FILE) nên vẫn nhớ sau khi tiến trình khởi động lại.
@@ -203,6 +212,10 @@ class LockerService:
             self._executor.submit(self._safe, self._handle_lid_tune_command, cab, data)
         elif action == "panel":
             self._executor.submit(self._safe, self._handle_panel_command, cab, data)
+        elif action == "wifi":
+            self._net_executor.submit(self._safe, self._handle_wifi_command, cab, data)
+        elif action == "kiosk":
+            self._net_executor.submit(self._safe, self._handle_kiosk_command, cab, data)
         elif action == "hw-config":
             # Như restart: chờ lệnh phần cứng đang chạy xong, và không chạy trên luồng mạng của paho.
             self._executor.submit(self._safe, self._handle_hw_config_command, cab, data)
@@ -380,8 +393,104 @@ class LockerService:
             lids.append({"axis": axis, "enabled": lid is not None,
                          "boxes": self._lid_boxes()[axis],
                          "status": lid.status() if lid else None})
-        self._publish_cmd_result(cab, "panel", command_id, "SUCCESS", {
-            "lids": lids, "hardware": hardware_config.effective(settings, self.lids)})
+        extra = {"lids": lids, "hardware": hardware_config.effective(settings, self.lids)}
+        if self.kiosk is not None:
+            extra["kiosk"] = self.kiosk.state()
+        self._publish_cmd_result(cab, "panel", command_id, "SUCCESS", extra)
+
+    # ═══════════════════════════════════════════════════════════
+    #  WI-FI + MÀN KIOSK TỪ ADMIN WEB (mqtt-contract § 2.1)
+    # ═══════════════════════════════════════════════════════════
+
+    WIFI_ACTIONS = ("status", "scan", "switch", "add", "delete", "priority", "auto")
+
+    def wifi_status(self) -> dict:
+        """Toàn bộ thông tin Wi-Fi cho admin: mạng đang dùng + sóng, mạng đã lưu, mạng nhìn thấy (không quét lại),
+        lần chuyển gần nhất, bộ tự chuyển, khoá công khai để mã hoá mật khẩu."""
+        current = self.wifi.brief()
+        try:
+            visible = self.wifi.visible()
+        except RuntimeError:
+            visible = []
+        status = {"current": current, "saved": self.wifi.saved(), "visible": visible,
+                  "lastSwitch": self.wifi.last_switch(),
+                  "auto": self.wifi_auto.state() if self.wifi_auto is not None else None}
+        if self.wifi_secret is not None:
+            try:
+                status["publicKey"] = self.wifi_secret.public_key_b64()
+            except Exception as e:   # thiếu thư viện cryptography ⇒ chỉ không lưu được mạng có mật khẩu
+                logger.error(f"Wi-Fi public key unavailable: {e}")
+        return status
+
+    def _handle_wifi_command(self, cab: dict, data: dict):
+        """Topic: cabinet/{lockerId}/command/wifi — {commandId, action, ...}.
+
+        status · scan · switch {name} · add {ssid, passwordEnc?, priority?} · delete {name} ·
+        priority {name, priority} · auto {auto: {enabled?, marginPercent?, minSignal?, intervalSeconds?}}.
+        switch trả SUCCESS ngay ({switching, from, to}); Pi rời mạng sau ~2 giây, mạng mới lỗi thì tự quay về.
+        """
+        command_id = data.get("commandId")
+        action = data.get("action") or "status"
+        if action not in self.WIFI_ACTIONS:
+            return self._publish_cmd_result(cab, "wifi", command_id, "FAILED", {
+                "action": action, "errorCode": "UNKNOWN_ACTION", "errorMessage": f"Không có lệnh Wi-Fi {action}"})
+        if self.wifi is None:
+            return self._publish_cmd_result(cab, "wifi", command_id, "FAILED", {
+                "action": action, "errorCode": "NO_WIFI",
+                "errorMessage": "Bộ điều khiển này không quản lý được Wi-Fi (không có NetworkManager)"})
+        try:
+            if action == "status":
+                result = self.wifi_status()
+            elif action == "scan":
+                result = {"visible": self.wifi.visible(rescan=True)}
+            elif action == "switch":
+                result = self.wifi.switch(data.get("name"), trigger="admin")
+            elif action == "add":
+                password = None
+                if data.get("passwordEnc"):
+                    if self.wifi_secret is None:
+                        raise ValueError("Pi chưa có khoá giải mật khẩu")
+                    password = self.wifi_secret.decrypt(data["passwordEnc"])
+                priority = data.get("priority", 10)
+                result = self.wifi.add(data.get("ssid"), password, priority)
+            elif action == "delete":
+                result = self.wifi.delete(data.get("name"))
+            elif action == "priority":
+                result = self.wifi.set_priority(data.get("name"), data.get("priority"))
+            else:   # auto
+                if self.wifi_auto is None:
+                    raise ValueError("Bộ tự chuyển Wi-Fi chưa chạy trên Pi")
+                result = {"auto": self.wifi_auto.update(data.get("auto") or {})}
+        except KeyError as e:
+            return self._publish_cmd_result(cab, "wifi", command_id, "FAILED", {
+                "action": action, "errorCode": "NOT_FOUND", "errorMessage": str(e).strip("'")})
+        except ValueError as e:
+            return self._publish_cmd_result(cab, "wifi", command_id, "FAILED", {
+                "action": action, "errorCode": "INVALID", "errorMessage": str(e)})
+        except RuntimeError as e:
+            return self._publish_cmd_result(cab, "wifi", command_id, "FAILED", {
+                "action": action, "errorCode": "WIFI_ERROR", "errorMessage": str(e)[:300]})
+        if action not in ("status", "scan", "switch"):
+            logger.warning(f"WIFI {action} from admin: {result}")
+        self._publish_cmd_result(cab, "wifi", command_id, "SUCCESS", {"action": action, "result": result})
+
+    def _handle_kiosk_command(self, cab: dict, data: dict):
+        """Topic: cabinet/{lockerId}/command/kiosk — {commandId, mode?, message?, action?, lang?}
+        (services/kiosk_display.py). Không có `mode`/`action` ⇒ chỉ trả trạng thái."""
+        command_id = data.get("commandId")
+        if self.kiosk is None:
+            return self._publish_cmd_result(cab, "kiosk", command_id, "FAILED", {
+                "errorCode": "NO_KIOSK", "errorMessage": "Bộ điều khiển này chưa hỗ trợ điều khiển màn kiosk"})
+        try:
+            if data.get("mode") is None and data.get("action") is None:
+                state = self.kiosk.state()
+            else:
+                state = self.kiosk.apply({k: data.get(k) for k in ("mode", "message", "action", "lang")
+                                          if data.get(k) is not None})
+        except ValueError as e:
+            return self._publish_cmd_result(cab, "kiosk", command_id, "FAILED", {
+                "errorCode": "INVALID", "errorMessage": str(e)})
+        self._publish_cmd_result(cab, "kiosk", command_id, "SUCCESS", {"kiosk": state})
 
     def _handle_hw_config_command(self, cab: dict, data: dict):
         """Topic: cabinet/{lockerId}/command/hw-config — admin đổi bản đồ chân trên web.
@@ -809,6 +918,7 @@ class LockerService:
 
     def shutdown(self):
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._net_executor.shutdown(wait=False, cancel_futures=True)
 
     # ═══════════════════════════════════════════════════════════
     #  UTILITY METHODS

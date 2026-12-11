@@ -1491,3 +1491,25 @@ html, body, #root {
 .setup-steps li { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; line-height: 1.5; color: var(--text-secondary); }
 .setup-steps li svg { flex-shrink: 0; margin-top: 3px; color: var(--accent); }
 .setup-foot { display: flex; gap: 18px; font-size: 13px; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 14px; }
+
+/* ─── Màn admin chọn từ web: tạm ngưng phục vụ / trạng thái kỹ thuật ─── */
+.display-card { gap: 20px; }
+.display-message {
+  font-size: 20px; line-height: 1.5; color: var(--text-primary);
+  background: var(--bg-secondary, rgba(37, 99, 235, 0.06)); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 16px 20px; white-space: pre-wrap;
+}
+.display-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.display-box { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 16px 18px; }
+.display-box h2 { margin: 0 0 12px; font-size: 16px; display: flex; gap: 8px; align-items: center; color: var(--text-primary); }
+.display-box dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0 0; font-size: 14px; }
+.display-box dt { color: var(--text-muted); }
+.display-box dd { margin: 0; color: var(--text-primary); word-break: break-word; }
+.display-box .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+.display-big { font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.display-muted { color: var(--text-muted); margin: 0; }
+.signal-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin-top: 8px; }
+.signal-bar span { display: block; height: 100%; border-radius: 4px; background: #94a3b8; }
+.signal-bar.good span { background: #22c55e; }
+.signal-bar.fair span { background: #f59e0b; }
+.signal-bar.weak span { background: #ef4444; }
