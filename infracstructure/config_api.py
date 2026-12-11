@@ -22,7 +22,13 @@ class MQTTConfigUpdate(BaseModel):
     password: Optional[str] = None
     useTls: bool = True
 
-def create_config_app(db_manager, cabinet_state, hardware=None, lids=None):
+_NO_WIFI = object()
+
+
+def create_config_app(db_manager, cabinet_state, hardware=None, lids=None, wifi=_NO_WIFI, kiosk=None,
+                      wifi_auto=None):
+    """`wifi`: WifiManager dùng chung với lệnh MQTT (main.py); không truyền thì tự tạo nếu máy có nmcli.
+    `kiosk`: KioskDisplay — màn kiosk admin chọn từ web."""
     app = FastAPI(title="AISL IoT Config API")
     
     # Add CORS middleware
@@ -176,12 +182,37 @@ def create_config_app(db_manager, cabinet_state, hardware=None, lids=None):
         logger.warning(f"Lid {action} requested via local API")
         return actions[action]()
 
+    # ─── Màn kiosk do admin chọn từ web (lệnh MQTT `kiosk`) ───
+    @app.get("/kiosk/display")
+    def kiosk_display(request: Request, showing: Optional[str] = None):
+        """Kiosk hỏi mỗi vài giây: màn phải hiện + bộ đếm lệnh tải lại / về màn chính / đổi ngôn ngữ.
+        Chỉ lời hỏi từ chính Pi (Chromium kiosk) mới tính là "kiosk còn chạy" — máy khác trong LAN chỉ đọc được."""
+        if kiosk is None:
+            return {"mode": "customer", "message": "", "lang": None, "reloadSeq": 0, "homeSeq": 0, "langSeq": 0}
+        host = request.client.host if request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            return {k: v for k, v in kiosk.state().items()
+                    if k not in ("kioskOnline", "kioskSeenSecondsAgo", "showing")}
+        return kiosk.display(showing)
+
+    if wifi is _NO_WIFI:
+        from infracstructure.wifi import WifiManager
+        wifi = WifiManager() if shutil.which("nmcli") else None
+
+    @app.get("/network")
+    def network_status(request: Request):
+        """Wi-Fi đang dùng cho màn kỹ thuật của kiosk (chỉ từ chính Pi)."""
+        _require_local(request)
+        if wifi is None:
+            return {"available": False}
+        return {"available": True, **wifi.brief(),
+                "autoSwitch": wifi_auto.config()["enabled"] if wifi_auto is not None else None}
+
     # ─── Bảng điều khiển kỹ thuật (/service) ───
     from hardware.factory import save_lid_tuning
-    from infracstructure.wifi import WifiManager
     panel = ServicePanel(hardware, lids, cabinet_state, settings,
                          save_tuning=lambda: save_lid_tuning(settings.LID_TUNING_FILE, lids),
-                         wifi=WifiManager() if shutil.which("nmcli") else None)
+                         wifi=wifi)
     app.include_router(create_service_router(panel))
 
     # ─── Static UI Dashboard ───
@@ -194,8 +225,10 @@ def create_config_app(db_manager, cabinet_state, hardware=None, lids=None):
 
     return app
 
-def start_config_api(db_manager, cabinet_state, port: int = 8000, hardware=None, lids=None):
-    app = create_config_app(db_manager, cabinet_state, hardware=hardware, lids=lids)
+def start_config_api(db_manager, cabinet_state, port: int = 8000, hardware=None, lids=None, wifi=_NO_WIFI,
+                     kiosk=None, wifi_auto=None):
+    app = create_config_app(db_manager, cabinet_state, hardware=hardware, lids=lids, wifi=wifi, kiosk=kiosk,
+                            wifi_auto=wifi_auto)
     
     def run():
         logger.info(f"Starting Local Config API on port {port}")

@@ -20,17 +20,20 @@ class HeartbeatService:
     Topic: cabinet/{lockerId}/heartbeat (QoS 0) — docs/01-overview/mqtt-contract.md § 2.2
     Payload: {
         cabinetId, status: "online", macAddress, firmwareVersion, uptime, timestamp,
-        lockers: [{ slotIndex, boxId?, hwState }]
+        lockers: [{ slotIndex, boxId?, hwState }],
+        network?: { connected, connection, ssid, signal, band, channel, ip, autoSwitch }
     }
     """
 
     def __init__(self, mqtt_client, cabinet_state,
-                 interval: int = DEFAULT_HEARTBEAT_INTERVAL, hardware=None):
+                 interval: int = DEFAULT_HEARTBEAT_INTERVAL, hardware=None, network=None):
         self.mqtt = mqtt_client
         self.cabinet_state = cabinet_state
         self.interval = interval
         # GpioLockerManager có door_states() đọc thẳng cảm biến; Arduino thì dựa vào sự kiện.
         self.hardware = hardware
+        # Hàm trả Wi-Fi đang dùng (main.py: WifiManager.brief); None ⇒ heartbeat không có `network`.
+        self.network = network
 
         self._thread: threading.Thread | None = None
         self._running = False
@@ -134,10 +137,20 @@ class HeartbeatService:
         """Build và publish heartbeat cho TẤT CẢ các cabinet đang phục vụ."""
         if not getattr(self.mqtt, "is_connected", True):
             return   # chưa kết nối: bỏ lượt này, kết nối xong main.py gửi ngay một nhịp
+        network = self._network()   # đọc một lần cho mọi tủ Pi phục vụ
         for cab in self.cabinet_state.all_cabinets:
-            self._publish_single_heartbeat(cab)
+            self._publish_single_heartbeat(cab, network)
 
-    def build_payload(self, cabinet: dict) -> HeartbeatPayload:
+    def _network(self):
+        if self.network is None:
+            return None
+        try:
+            return self.network()
+        except Exception as e:
+            logger.debug(f"Cannot read Wi-Fi status: {e}")
+            return None
+
+    def build_payload(self, cabinet: dict, network=None) -> HeartbeatPayload:
         return HeartbeatPayload(
             cabinetId=cabinet["id"],
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -146,10 +159,11 @@ class HeartbeatService:
             macAddress=settings.MAC_ADDRESS,
             firmwareVersion=settings.FIRMWARE_VERSION,
             uptime=int(time.time() - self._start_time),
+            network=network,
         )
 
-    def _publish_single_heartbeat(self, cabinet: dict):
+    def _publish_single_heartbeat(self, cabinet: dict, network=None):
         """Build và publish heartbeat cho 1 cabinet."""
         topic = f"cabinet/{cabinet['id']}/heartbeat"
-        self.mqtt.publish(topic, self.build_payload(cabinet).to_json(), qos=0)
+        self.mqtt.publish(topic, self.build_payload(cabinet, network).to_json(), qos=0)
         logger.debug(f"💓 Heartbeat → {topic}")

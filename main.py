@@ -1,4 +1,5 @@
 import os
+import shutil
 import time
 import signal
 import sys
@@ -16,6 +17,9 @@ from services.ble_service import BleAdvertiserService
 from services.ble_gatt_service import BleGattService
 from services.ble_open_token import PublicKeyStore
 from services.control_log import ControlLog
+from services.kiosk_display import KioskDisplay
+from services.wifi_auto import WifiAutoSwitcher
+from infracstructure.wifi import WifiManager, WifiSecret
 from utils.logger import get_logger
 
 logger = get_logger("Main")
@@ -114,10 +118,16 @@ def main():
     else:
         logger.info("[5/7] System state: NOT CONFIGURED — chờ admin gán Pi vào tủ (hoặc đặt LOCKER_ID)")
 
+    # 4.1.1 Wi-Fi + màn kiosk (admin điều khiển từ web qua MQTT; bảng /service dùng chung WifiManager).
+    # Máy không có NetworkManager (PC chạy giả lập) ⇒ không quản lý Wi-Fi.
+    wifi = WifiManager() if shutil.which("nmcli") else None
+    wifi_auto = WifiAutoSwitcher(wifi) if wifi is not None else None
+    kiosk = KioskDisplay()
+
     # 4.2 Chạy Config API server (Local)
     from infracstructure.config_api import start_config_api
     start_config_api(db_manager, cabinet_state, port=8000,
-                     hardware=serial_manager, lids=lids)
+                     hardware=serial_manager, lids=lids, wifi=wifi, kiosk=kiosk, wifi_auto=wifi_auto)
     logger.info("[4.2/7] Local Config API started on port 8000")
 
     # 6. Khởi tạo MQTT Client & Heartbeat (chưa connect)
@@ -128,6 +138,7 @@ def main():
         cabinet_state=cabinet_state,
         interval=cabinet_state.heartbeat_interval if cabinet_state.is_configured else 60,
         hardware=serial_manager,
+        network=(lambda: {**wifi.brief(), "autoSwitch": wifi_auto.config()["enabled"]}) if wifi else None,
     )
 
     # 8. Khởi tạo Discovery Service
@@ -146,6 +157,10 @@ def main():
         exit_process=_request_restart,
         lids=lids,
         command_journal_file=settings.COMMAND_JOURNAL_FILE,
+        wifi=wifi,
+        wifi_secret=WifiSecret() if wifi is not None else None,
+        wifi_auto=wifi_auto,
+        kiosk=kiosk,
     )
     logger.info("[7/7] Services ready (Locker, Heartbeat, Discovery)")
 
@@ -178,6 +193,8 @@ def main():
     mqtt_wrapper.start()
     heartbeat_service.start()
     control_log.start()
+    if wifi_auto is not None:
+        wifi_auto.start()   # chỉ quét khi admin đã bật tự chuyển Wi-Fi
 
     # 9. BLE: GATT server mở ô bằng mã backend ký (F3-G11) — tự quảng bá tên LOCKR_<mã tủ>.
     # Không chạy được (không có Bluetooth/bless) thì chỉ phát beacon để app nhận ra tủ ở gần.
@@ -215,6 +232,8 @@ def main():
             ble_gatt.stop()
         ble_service.stop()
         control_log.stop()
+        if wifi_auto is not None:
+            wifi_auto.stop()
         heartbeat_service.stop()
         locker_service.shutdown()
         for lid in lids.values():

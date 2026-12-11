@@ -14,6 +14,8 @@ class HeartbeatPayload:
     uptime: Optional[int] = None
     cpuTemp: Optional[float] = None
     memoryUsage: Optional[float] = None
+    # Wi-Fi đang dùng {connected, connection, ssid, signal, band, channel, ip, autoSwitch} — admin web xem.
+    network: Optional[dict] = None
 
     def to_json(self):
         data = {k: v for k, v in asdict(self).items() if v is not None}
