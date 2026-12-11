@@ -29,3 +29,7 @@ config/command_journal.json*
 config/wifi_switch_result.json
 *.sim.json
 .venv-ble/
+# Khoá RSA giải mật khẩu Wi-Fi admin gửi, cấu hình tự chuyển Wi-Fi, màn kiosk admin chọn — riêng từng Pi
+config/wifi_key.pem
+config/wifi_auto.json
+config/kiosk_display.json

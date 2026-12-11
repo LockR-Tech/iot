@@ -97,10 +97,11 @@ class WifiManagerTest(unittest.TestCase):
 
     def test_switch_runs_detached_with_previous_network(self):
         r = self.wifi.switch("Nha:Tro")
-        self.assertEqual(r, {"switching": True, "from": "Mang_chinh", "to": "Nha:Tro"})
+        self.assertEqual(r, {"switching": True, "from": "Mang_chinh", "to": "Nha:Tro", "trigger": "manual"})
         cmd = self.run.writes()[-1]
         self.assertEqual(cmd[2], "systemd-run")
-        self.assertEqual(cmd[-3:], ["Nha:Tro", "Mang_chinh", self.wifi.result_file])
+        self.assertEqual(cmd[-5:], ["Nha:Tro", "Mang_chinh", self.wifi.result_file, "45", "manual"])
+        self.assertIsNotNone(self.wifi.last_switch_started)
         with self.assertRaises(ValueError):
             self.wifi.switch("Mang_chinh")
 
@@ -130,6 +131,7 @@ class SwitchScriptTest(unittest.TestCase):
         result, calls = self._run(0, True)
         self.assertTrue(result["ok"])
         self.assertEqual(len(calls), 1)
+        self.assertEqual(result["trigger"], "manual")
 
     def test_failed_connect_reverts(self):
         result, calls = self._run(4, True)
