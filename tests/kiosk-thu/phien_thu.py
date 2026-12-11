@@ -482,7 +482,7 @@ class PhienThu:
         """Đọc trạng thái ô cho hẹn giữ; ô cần giữ đã mở (người thử quên bấm Bắt đầu) ⇒ tự bắt đầu."""
         giu = self.cua.thong_tin_giu()
         if giu and giu.get("mo_luc") and giu["mo_luc"] >= luot.bat_dau and luot.giai_doan == "chuan-bi":
-            self.ghi(f"Ô #{giu['so_o']} mở để {luot.kb.viec_giu} khi chưa bấm Bắt đầu — tự bắt đầu tình huống.")
+            self.ghi(f"Ô #{giu['so_o']}: {luot.kb.viec_giu} khi chưa bấm Bắt đầu — tự bắt đầu tình huống.")
             self._bat_dau_theo_doi(luot)
             return
         self._doc_o(luot)
@@ -622,8 +622,8 @@ class PhienThu:
                 luot._cua_cu = None
                 luot.kiem = [{"kq": None, "luc": None} for _ in luot.kb.mong_doi]
         dau = f"Vòng {luot.vong}: ô" if vong_sau else "Ô"
-        self._moc_thoi_gian(luot, f"{dau} #{so_o} mở để {luot.kb.viec_giu} — bảng thử giữ cửa MỞ, tình huống theo "
-                                  "dõi ô này" + (" (kết quả chấm lại từ đầu)." if vong_sau else "."))
+        self._moc_thoi_gian(luot, f"{dau} #{so_o}: {luot.kb.viec_giu} — bảng thử giữ cửa MỞ, tình huống theo dõi ô "
+                                  "này" + (" (kết quả chấm lại từ đầu)." if vong_sau else "."))
 
     def _bao_neu_may_chu_ghi_dong(self, luot: Luot, o: dict):
         """Tủ ảo giữ cửa mở mà máy chủ vẫn ghi "đóng" ⇒ có nguồn khác gửi tin cửa cho tủ này: kiosk sẽ báo đã đóng
