@@ -205,6 +205,16 @@ class CuaOTest(unittest.TestCase):
         self.assertTrue(self.cua.giu_o(3))
         self.assertIsNone(self.cua.co_hen())
 
+    def test_giu_lay_luc_cua_tin_mo(self):
+        """Báo phần cứng giữ cửa mất vài ms (tủ ảo thật): lúc mở phải là lúc của tin "mở", không phải lúc giữ."""
+        tu = self._tu_ao()
+        goc = tu.gui
+        tu.gui = lambda **lenh: (time.sleep(0.01), goc(**lenh))[1]
+        self.cua.hen_giu()
+        mo(self.cua, 5)
+        luc_mo = self.cua.su_kien(5, 0)[-1]["luc"]
+        self.assertEqual(self.cua.thong_tin_giu()["mo_luc"], luc_mo)
+
     def test_hen_loi_ham_nhan_thi_giu_nhu_cu(self):
         self._tu_ao()
         self.cua.hen_giu(chi_o=lambda slot: 1 / 0)
@@ -874,6 +884,23 @@ class PhienThuTest(unittest.TestCase):
         self.assertEqual((luot.so_o, luot.vong), (2, 1))
         tt = self.phien.trang_thai()["luot"]
         self.assertTrue(tt["cua"]["mo"], "thẻ cửa ghi MỞ dù lần mở có trước lúc bắt đầu")
+
+    def test_the_cua_mo_va_dem_gio_khi_tu_ao_tra_loi_cham(self):
+        """Lỗi 11/12: tủ ảo thật trả lời lệnh giữ chậm vài ms ⇒ thẻ cửa ghi "Chưa mở", không có đồng hồ / thanh mốc."""
+        self._san_tu()
+        goc = self.cua.tu_ao.gui
+        self.cua.tu_ao.gui = lambda **lenh: (time.sleep(0.01), goc(**lenh))[1]
+        self._o((6, "OCCUPIED"))
+        luot = self._luot("lay-quen-dong")
+        self.phien.bat_dau()
+        mo(self.cua, 5)
+        self._o((6, "AVAILABLE"))
+        self.phien._mot_vong(luot)
+        cua = self.phien.trang_thai()["luot"]["cua"]
+        self.assertTrue(cua["mo"], "thẻ cửa ghi MỞ")
+        self.assertIsNotNone(cua["mo_luc"], "có giờ mở để đếm")
+        self.assertIsNotNone(cua["phieu_den"], "có thanh mốc phiếu")
+        self.assertTrue(any("MỞ" in e["text"] and e["text"].startswith("Cửa ô #6") for e in luot.dong_thoi_gian))
 
     def test_moi_lan_lay_hang_sau_la_mot_vong_moi(self):
         """Vòng trước đã đóng cửa ⇒ lần lấy hàng tiếp theo lại được giữ mở, chấm lại từ đầu trên ô mới."""

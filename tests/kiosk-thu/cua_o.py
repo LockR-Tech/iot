@@ -449,7 +449,11 @@ class CuaO:
         ma = int(time.time() * 1000)
         with self._lock:
             mo_san = slot in (self.phan_cung.get("mo") or [])
-            self._giu = {"ma": ma, "slot": slot, "dong_sau": dong_sau, "mo_luc": time.time() if mo_san else None,
+            # Lúc mở = lúc của tin "mở" (không phải lúc bắt đầu giữ, trễ hơn vài ms): bảng thử đếm giờ và tìm tin cửa từ
+            # đúng mốc này.
+            mo_luc = next((ev["luc"] for ev in reversed(self._su_kien) if ev["slot"] == slot and ev["hw"] == "OPEN"),
+                          time.time()) if mo_san else None
+            self._giu = {"ma": ma, "slot": slot, "dong_sau": dong_sau, "mo_luc": mo_luc,
                          "bat_dau": time.time(), "da_tha": False,
                          "ly_do_het_gio": ly_do_het_gio or f"Đã giữ cửa ô #{slot + 1} đủ thời gian — đóng cửa."}
         if mo_san:
