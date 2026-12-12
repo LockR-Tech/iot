@@ -21,6 +21,7 @@ import baoSuCo3dAnimation from '../assets/illustrations/bao_su_co_3d.json';
 import LottieAnimation from '../components/LottieAnimation';
 import { useT, tStatic, setLang, formatMoney } from '../i18n/LangContext.jsx';
 import { translate } from '../i18n/core.js';
+import { setConnection, STALE_MS } from '../connection.js';
 
 
 // ============================================
@@ -47,6 +48,33 @@ const DOOR_BEEP_EVERY_SEC = 4;
 // giây) ⇒ tự về màn chính, như bấm "Để sau" / "tiếp tục thuê" — đơn giữ nguyên. Cửa còn mở thì nhắc đóng cửa
 // như màn hoàn tất và không tự về cho tới mốc báo KTV.
 const AFTER_OPEN_IDLE_SEC = 60;
+// Quy tắc admin chỉnh được (mốc cửa quên đóng…) đọc lại định kỳ để kiosk chạy lâu không giữ số cũ.
+const SETTINGS_REFRESH_MS = 5 * 60 * 1000;
+// Đơn của khách (hộp "Quản lý ô") tải lại định kỳ: khách kết thúc / gia hạn thuê trên app thì kiosk cũng thấy.
+const MY_ORDERS_REFRESH_MS = 15000;
+
+// Lý do tủ không nhận thuê / gửi mới lúc này (khoá i18n) hoặc null. Theo dữ liệu tủ tải mỗi 3 giây:
+// máy chủ báo tủ tạm ngưng nhận đơn (`acceptingOrders=false` + `orderPauseReason`), bộ điều khiển mất tín hiệu
+// (`online=false`), hoặc kiosk không gọi được máy chủ. Trước đây kiosk bỏ qua các trường này: khách chọn ô, điền
+// đơn xong mới bị máy chủ từ chối (LOCKER_NO_TECHNICIAN…), hoặc trả tiền rồi mà ô không mở được.
+function rentBlockOf(lockerInfo, serverOk) {
+  if (!serverOk) return 'block.offline';
+  if (!lockerInfo) return null;
+  if (lockerInfo.acceptingOrders === false) {
+    const reason = String(lockerInfo.orderPauseReason || '').toUpperCase();
+    return ['MAINTENANCE', 'INSTALLING', 'NO_TECHNICIAN'].includes(reason) ? `block.${reason}` : 'block.paused';
+  }
+  if (lockerInfo.online === false) return 'block.cabinetOffline';
+  return null;
+}
+
+// Số ô trống khách thuê được — cùng cách đếm với màn chọn ô: AVAILABLE, cửa không đang mở, không phải ô drone.
+// Màn chính trước đây dùng `availableBoxes` của máy chủ (đếm cả ô đang mở cửa) nên hai màn lệch nhau.
+function freeCellCount(cells) {
+  if (!Array.isArray(cells) || cells.length === 0) return null;
+  return cells.filter(c => String(c.status || '').toUpperCase() === 'AVAILABLE'
+    && c.doorOpen !== true && c.cellType !== 'DRONE').length;
+}
 
 let doorAudio = null;
 // Bíp hai tiếng ngắn bằng Web Audio (không cần file âm thanh). Tủ không có loa / trình duyệt chặn ⇒ im lặng.
@@ -113,6 +141,9 @@ export default function KioskScreen() {
   const secRef = useRef(0);
   const doorOpenSecRef = useRef(0);
   const [doorWaitSec, setDoorWaitSec] = useState(DOOR_WAIT_DEFAULT_SEC);
+  // Lần tải tủ thành công gần nhất (ms) và cờ "còn gọi được máy chủ" suy ra từ nó.
+  const lastOkRef = useRef(Date.now());
+  const [serverOk, setServerOk] = useState(true);
 
   // Mốc "Báo cửa ô quên đóng sau" admin đặt (công khai) — kiosk chờ đúng bằng mốc máy chủ báo KTV.
   useEffect(() => {
@@ -146,6 +177,8 @@ export default function KioskScreen() {
     let ignore = false;
     if (!activeLockerId) return;
 
+    // Lỗi mạng / máy chủ trước đây bị bỏ qua lặng lẽ: sơ đồ giữ dữ liệu cũ mãi mà vẫn báo "Online". Giờ ghi lại
+    // lần tải được gần nhất; quá STALE_MS không tải được ⇒ báo mất kết nối (thanh trên + màn chính + màn chọn ô).
     const fetchLockerData = async () => {
       try {
         const res = await api.getLockerById(activeLockerId, jwt || undefined);
@@ -155,19 +188,45 @@ export default function KioskScreen() {
           const lay = await api.getLockerLayout(activeLockerId);
           if (lay.success && Array.isArray(lay.data?.cells)) boxes = lay.data.cells;
         } catch { /* layout is best-effort */ }
-        if (!ignore) setLockerInfo({ ...res.data, boxes });
-      } catch { /* ignore */ }
+        if (ignore) return;
+        lastOkRef.current = Date.now();
+        setServerOk(true);
+        setConnection({ server: true, cabinet: typeof res.data.online === 'boolean' ? res.data.online : null });
+        setLockerInfo({ ...res.data, boxes });
+      } catch { /* mạng chập chờn — đồng hồ kiểm bên dưới báo khi quá lâu */ }
+    };
+    const checkStale = () => {
+      if (Date.now() - lastOkRef.current > STALE_MS) {
+        setServerOk(false);
+        setConnection({ server: false });
+      }
     };
 
     setLockerInfo(null);
+    lastOkRef.current = Date.now();
     fetchLockerData();
-    const intervalId = setInterval(fetchLockerData, 3000);
+    const intervalId = setInterval(() => { checkStale(); fetchLockerData(); }, 3000);
 
     return () => {
       ignore = true;
       clearInterval(intervalId);
     };
   }, [jwt, activeLockerId]);
+
+  // Mốc "Báo cửa ô quên đóng sau" admin có thể đổi bất cứ lúc nào ⇒ đọc lại vài phút một lần (trước chỉ đọc lúc mở).
+  useEffect(() => {
+    const id = setInterval(() => {
+      api.getPublicSettings('iot').then(res => {
+        const v = Number(res?.data?.['app.iot.door-left-open-alert-seconds']);
+        if (res?.success && Number.isFinite(v) && v > 0) setDoorWaitSec(v);
+      }).catch(() => { /* giữ mốc cũ */ });
+    }, SETTINGS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  // Tủ đang nhận đơn mới không: tạm ngưng (bảo trì / đang lắp / chưa có KTV — acceptingOrders=false) hoặc bộ điều
+  // khiển mất tín hiệu (online=false) hoặc kiosk không gọi được máy chủ ⇒ khoá thuê / gửi mới, chỉ còn mở ô bằng mã.
+  const rentBlock = rentBlockOf(lockerInfo, serverOk);
 
   // Navigate
   const go = useCallback((s) => {
@@ -264,14 +323,14 @@ export default function KioskScreen() {
 
   return (
     <div className="kiosk-wrap">
-      {screen === 'home' && <HomeScreen go={go} startLogin={(next) => { setAfterLogin(next); go('login'); }} lockerInfo={lockerInfo} activeLockerId={activeLockerId} setActiveLockerId={setActiveLockerId} allLockers={allLockers} />}
+      {screen === 'home' && <HomeScreen go={go} startLogin={(next) => { setAfterLogin(next); go('login'); }} lockerInfo={lockerInfo} rentBlock={rentBlock} activeLockerId={activeLockerId} setActiveLockerId={setActiveLockerId} allLockers={allLockers} />}
       {screen === 'login' && <LoginScreen go={go} goHome={goHome} purpose={afterLogin} email={email} setEmail={setEmail} phone={phone} setPhone={setPhone} loginMethod={loginMethod} setLoginMethod={setLoginMethod} />}
       {screen === 'otp' && <OtpScreen go={go} next={afterLogin} back={back} email={email} setJwt={setJwt} setTempToken={setTempToken} setUserName={setUserName} />}
       {screen === 'phone-otp' && <PhoneOtpScreen go={go} next={afterLogin} back={back} phone={phone} setJwt={setJwt} setTempToken={setTempToken} setUserName={setUserName} />}
       {screen === 'register' && <RegisterScreen go={go} next={afterLogin} goHome={goHome} tempToken={tempToken} setJwt={setJwt} setUserName={setUserName} />}
-      {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} activeLockerId={activeLockerId} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
+      {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} rentBlock={rentBlock} activeLockerId={activeLockerId} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
       {screen === 'report' && <ReportScreen goHome={goHome} jwt={jwt} userName={userName} lockerInfo={lockerInfo} activeLockerId={activeLockerId} initialBoxId={reportBoxId} showSuccess={showSuccess} />}
-      {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} orderKind={orderKind} setOrderKind={setOrderKind} ownContact={loginMethod === 'email' ? { email } : { phone }} setSendReceiver={setSendReceiver} />}
+      {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} rentBlock={rentBlock} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} orderKind={orderKind} setOrderKind={setOrderKind} ownContact={loginMethod === 'email' ? { email } : { phone }} setSendReceiver={setSendReceiver} />}
       {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} lockerInfo={lockerInfo} doorWaitSec={doorWaitSec} finishSession={finishSession} orderKind={orderKind} sendReceiver={sendReceiver} />}
       {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
       {screen === 'success' && <SuccessScreen goHome={finishSession} title={successTitle} msg={successMsg} extra={successExtra} countdown={countdown} doorState={doorState} />}
@@ -418,14 +477,20 @@ function Btn({ children, onClick, loading, disabled, variant = 'primary', style,
 // Chọn ngôn ngữ — chỉ ở màn chính: vài màn lưu sẵn câu đã dịch trong state nên không đổi giữa chừng.
 const LANG_OPTIONS = [['vi', 'VI'], ['en', 'EN']];
 
-function HomeScreen({ go, startLogin, lockerInfo, activeLockerId, setActiveLockerId, allLockers }) {
+function HomeScreen({ go, startLogin, lockerInfo, rentBlock, activeLockerId, setActiveLockerId, allLockers }) {
   const { t, lang, setLang: chooseLang } = useT();
+  const free = rentBlock ? 0 : (freeCellCount(lockerInfo?.boxes) ?? lockerInfo?.availableBoxes);
+  // Tủ không nhận đơn mới lúc này ⇒ thẻ thuê / gửi mờ đi, bấm thì báo lý do (mở ô bằng mã vẫn dùng được).
+  const startRent = () => {
+    if (rentBlock) notify(t(rentBlock), { tone: 'warn', title: t('block.title') });
+    else startLogin('boxes');
+  };
   return (
     <div className="screen screen-home-split">
       <div className="home-left">
         <div className="kiosk-hero-3d">
           <div className="hero-brand-badge">
-            <span className="dot green"></span> {t('home.badge')}
+            <span className={`dot ${rentBlock === 'block.offline' ? 'red' : 'green'}`}></span> {t('home.badge')}
           </div>
           <div className="hero-3d-visual">
             <img src={lockrLogo} alt="Lock.R" className="hero-logo-img" />
@@ -477,17 +542,24 @@ function HomeScreen({ go, startLogin, lockerInfo, activeLockerId, setActiveLocke
             <div className="locker-address">{lockerInfo.address}</div>
             {lockerInfo.totalBoxes != null && (
               <div className="locker-stats">
-                <span className="stat-available"><CheckCircle size={14} style={{ marginRight: 4, verticalAlign: -2 }} />{t('home.free', { n: lockerInfo.availableBoxes ?? '—' })}</span>
+                <span className="stat-available"><CheckCircle size={14} style={{ marginRight: 4, verticalAlign: -2 }} />{t('home.free', { n: free ?? '—' })}</span>
                 <span className="stat-total">{t('home.total', { n: lockerInfo.totalBoxes })}</span>
               </div>
             )}
           </div>
         )}
 
-        <div className="home-status">
-          <Wifi size={16} />
-          {t('home.ready')}
-        </div>
+        {rentBlock ? (
+          <div className="home-status blocked" data-block={rentBlock}>
+            <AlertTriangle size={16} />
+            {t(rentBlock)}
+          </div>
+        ) : (
+          <div className="home-status">
+            <Wifi size={16} />
+            {t('home.ready')}
+          </div>
+        )}
 
         <div className="kiosk-action-cards">
           {/* Card 1: Mở tủ */}
@@ -509,7 +581,7 @@ function HomeScreen({ go, startLogin, lockerInfo, activeLockerId, setActiveLocke
           </div>
 
           {/* Card 2: Gửi đồ / Thuê tủ */}
-          <div className="card-3d-action secondary" onClick={() => startLogin('boxes')}>
+          <div className={`card-3d-action secondary ${rentBlock ? 'blocked' : ''}`} onClick={startRent} aria-disabled={Boolean(rentBlock)}>
             <div className="card-3d-thumb">
               <img src={boxStack3d} alt={t('home.rent.alt')} />
             </div>
@@ -520,9 +592,15 @@ function HomeScreen({ go, startLogin, lockerInfo, activeLockerId, setActiveLocke
               <div className="card-3d-subtitle">
                 {t('home.rent.subtitle')}
               </div>
-              <div className="card-3d-badge green">
-                <Package size={12} /> {t('home.rent.badge', { n: lockerInfo?.availableBoxes ?? t('home.rent.many') })}
-              </div>
+              {rentBlock ? (
+                <div className="card-3d-badge amber">
+                  <AlertTriangle size={12} /> {t('home.rent.paused')}
+                </div>
+              ) : (
+                <div className="card-3d-badge green">
+                  <Package size={12} /> {t('home.rent.badge', { n: free ?? t('home.rent.many') })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -942,7 +1020,7 @@ const BOX_LEGEND = [
   ['offline', 'boxes.legend.fault'],
 ];
 
-function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, activeLockerId, onReportBox }) {
+function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, rentBlock, activeLockerId, onReportBox }) {
   const { t } = useT();
   const [boxes, setBoxes] = useState([]);
   const [myOrders, setMyOrders] = useState([]);
@@ -1013,6 +1091,32 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
     const id = setInterval(() => fetchData({ silent: true }), BOX_REFRESH_MS);
     return () => clearInterval(id);
   }, [fetchData]);
+
+  // Đơn của khách cũng đổi ở nơi khác (kết thúc / gia hạn thuê trên app, KTV xử lý) ⇒ tải lại định kỳ, không chỉ
+  // lúc vào màn: trước đây ô vẫn hiện "Của bạn" và bấm mở / kết thúc thì báo lỗi.
+  useEffect(() => {
+    if (!jwt) return undefined;
+    const id = setInterval(async () => {
+      try {
+        const res = await api.getMyOrders(jwt);
+        if (res?.success && Array.isArray(res.data)) setMyOrders(res.data);
+      } catch { /* lượt sau */ }
+    }, MY_ORDERS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [jwt]);
+
+  // Hộp "Quản lý ô" giữ bản chụp đơn: đơn vừa xong / không còn của khách ⇒ đóng hộp và báo; còn thì cập nhật
+  // theo bản mới (mã, trạng thái).
+  useEffect(() => {
+    if (!manageBox || manageLoading) return;
+    const fresh = myOrders.find(o => o.id === manageBox.order.id);
+    if (!fresh || !isActiveManageableOrder(fresh)) {
+      setManageBox(null);
+      notify(t('manage.gone', { n: manageBox.box.boxNumber }), { tone: 'info' });
+    } else if (fresh !== manageBox.order) {
+      setManageBox(m => (m ? { ...m, order: fresh } : m));
+    }
+  }, [myOrders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ô đang chọn không còn trống (người khác vừa đặt, ô báo lỗi…) ⇒ bỏ chọn và báo khách chọn ô khác.
   useEffect(() => {
@@ -1159,7 +1263,11 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
               : <span>{t('boxes.pickHint', { free: <strong>{t('boxes.legend.free')}</strong> })}</span>}
           </div>
 
-          <Btn onClick={() => go('order-info')} disabled={!selectedBox}>
+          {rentBlock && (
+            <div className="boxes-block" data-block={rentBlock}><AlertTriangle size={16} /><span>{t(rentBlock)}</span></div>
+          )}
+
+          <Btn onClick={() => go('order-info')} disabled={!selectedBox || Boolean(rentBlock)}>
             {t('boxes.continue')} <ChevronRight size={18} />
           </Btn>
         </aside>
@@ -1381,7 +1489,7 @@ function OrderKindSwitch({ kind, onChange }) {
 // ============================================
 // ORDER INFO
 // ============================================
-function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, setOrderCode, setTotalPrice, activeLockerId, orderKind = 'RENTAL', setOrderKind, ownContact, setSendReceiver }) {
+function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInfo, rentBlock, setOrderId, setOrderPin, setOrderCode, setTotalPrice, activeLockerId, orderKind = 'RENTAL', setOrderKind, ownContact, setSendReceiver }) {
   const { t, lang } = useT();
   const isSend = orderKind === 'SEND';
   const [note, setNote] = useState('');
@@ -1391,6 +1499,22 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
   const [msg, setMsg] = useState('');
   // Lỗi máy chủ báo gửi cho chính mình (SEND_TO_SELF) — hiện cạnh ô người nhận, kèm nút chuyển sang thuê ô.
   const [selfError, setSelfError] = useState('');
+  // Đang tạo đơn / đã tạo xong: ô chuyển sang "Đã giữ chỗ" là do chính đơn này ⇒ thôi theo dõi ô.
+  const creatingRef = useRef(false);
+
+  // Khách ở màn này lâu nhất (gõ người nhận, mã giảm giá) mà trước đây không kiểm lại ô đã chọn. Theo sơ đồ tủ tải
+  // mỗi 3 giây: ô vừa bị đặt qua app / báo lỗi / cửa đang mở ⇒ báo và quay về màn chọn ô.
+  useEffect(() => {
+    if (!selectedBox || creatingRef.current) return;
+    const cell = lockerInfo?.boxes?.find(c => String(c.boxNumber) === String(selectedBox.boxNumber));
+    if (!cell) return;
+    if (String(cell.status || '').toUpperCase() !== 'AVAILABLE' || cell.doorOpen === true) {
+      creatingRef.current = true;
+      notify(t('boxes.selectedGone', { n: selectedBox.boxNumber }), { tone: 'warn' });
+      setSelectedBox?.(null);
+      back();
+    }
+  }, [lockerInfo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Người nhận của đơn gửi hàng.
   const [rcvPhone, setRcvPhone] = useState('');
@@ -1515,11 +1639,13 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
 
   const handleCreate = async () => {
     if (!selectedBox) { setMsg(t('order.noBox')); return; }
+    if (rentBlock) { setMsg(t(rentBlock)); return; }
     if (isSend) {
       setSendTried(true);
       if (!phoneOk || !emailOk || isSelf || !sendCellOk) return;
     }
     setLoading(true); setMsg(''); setSelfError('');
+    creatingRef.current = true;
     try {
       let res;
       if (isSend) {
@@ -1555,6 +1681,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
         setOrderCode(res.data.orderCode || '');
         setTotalPrice(res.data.totalPrice ?? total);
         go('payment');
+        return;
       } else if (res.code === 'SEND_TO_SELF') {
         setSelfError(t('send.selfError'));
       } else {
@@ -1564,6 +1691,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
       console.error('[ORDER] Error:', e);
       setMsg(t('common.serverError'));
     }
+    creatingRef.current = false;
     setLoading(false);
   };
 
@@ -1741,10 +1869,13 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setOrderId, setOrderPin, 
             <strong>{fmt(total)}</strong>
           </div>
           <p className="order-summary-note">{t(isSend ? 'send.codeNote' : 'order.startNote')}</p>
+          {rentBlock && (
+            <div className="boxes-block" data-block={rentBlock}><AlertTriangle size={16} /><span>{t(rentBlock)}</span></div>
+          )}
           {isSend ? (
-            <Btn onClick={handleCreate} loading={loading} disabled={!sendCellOk || isSelf}><Send size={18} /> {t('send.submit')}</Btn>
+            <Btn onClick={handleCreate} loading={loading} disabled={!sendCellOk || isSelf || Boolean(rentBlock)}><Send size={18} /> {t('send.submit')}</Btn>
           ) : (
-            <Btn onClick={handleCreate} loading={loading}><ShieldCheck size={18} /> {t('order.submit')}</Btn>
+            <Btn onClick={handleCreate} loading={loading} disabled={Boolean(rentBlock)}><ShieldCheck size={18} /> {t('order.submit')}</Btn>
           )}
           {msg && <Msg type="error" text={msg} />}
         </aside>
@@ -1770,6 +1901,13 @@ const payErrorText = (res, fallback) => (PAY_ERROR_KEYS[res?.code] && tStatic(PA
 
 const SEPAY_POLL_MS = 3000;               // hỏi trạng thái đơn mỗi 3 s
 const SEPAY_WAIT_MS = 10 * 60 * 1000;     // chờ chuyển khoản tối đa 10 phút (bấm "Kiểm tra lại" để chờ tiếp)
+const SEPAY_RECHECK_MS = 2 * 60 * 1000;   // "Kiểm tra lại" chờ thêm 2 phút (đơn chưa bị máy chủ huỷ)
+const SEPAY_EXPIRED_POLL_MS = 5000;       // hết giờ vẫn hỏi thưa hơn: chuyển khoản tới muộn / máy chủ huỷ đơn
+// Máy chủ tự huỷ đơn chưa trả sau `app.order.auto-cancel-unpaid-minutes` phút (admin chỉnh 1–180, mặc định 15)
+// và nhả ô. Kiosk đếm ngược theo đúng mốc đó (tính từ lúc vào màn trả tiền, ngay sau khi tạo đơn), không phải
+// 10 phút cố định — admin đặt dưới 10 phút thì trước đây đơn đã huỷ mà kiosk vẫn hiện mã QR.
+const AUTO_CANCEL_UNPAID_DEFAULT_MIN = 15;
+const CANCELED_HOME_SEC = 30;
 
 function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPrice, selectedBox, showSuccess, activeLockerId, pinContact, lockerInfo, doorWaitSec, finishSession, orderKind = 'RENTAL', sendReceiver }) {
   const { t, lang } = useT();
@@ -1789,6 +1927,21 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
   const [simEnabled, setSimEnabled] = useState(false);
   const [simAmount, setSimAmount] = useState('');
   const [simulating, setSimulating] = useState(false);
+  // Hạn trả tiền của đơn theo mốc tự huỷ của máy chủ; "Kiểm tra lại" thì chờ thêm (`rechecked`).
+  const enteredAtRef = useRef(Date.now());
+  const [autoCancelMin, setAutoCancelMin] = useState(AUTO_CANCEL_UNPAID_DEFAULT_MIN);
+  const [rechecked, setRechecked] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api.getPublicSettings('order')
+      .then(res => {
+        const v = Number(res?.data?.['app.order.auto-cancel-unpaid-minutes']);
+        if (alive && res?.success && Number.isFinite(v) && v > 0) setAutoCancelMin(v);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -1927,36 +2080,54 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
 
   const recheckSepay = () => {
     setMsg('');
-    setSepayDeadline(Date.now() + SEPAY_WAIT_MS);
+    setRechecked(true);
+    setSepayDeadline(Date.now() + SEPAY_RECHECK_MS);
     setNow(Date.now());
     setSepayPhase('waiting');
   };
 
-  // Hỏi tuần tự (xong lượt này mới hẹn lượt sau). Đơn PAID ⇒ mở ô; giao dịch FAILED (chuyển thiếu tiền) ⇒ báo lỗi.
+  // Hạn chờ đang áp: lần đầu = sớm hơn giữa 10 phút và mốc máy chủ tự huỷ đơn; sau "Kiểm tra lại" = hạn mới.
+  const orderExpiresAt = enteredAtRef.current + autoCancelMin * 60 * 1000;
+  const waitUntil = rechecked ? sepayDeadline : Math.min(sepayDeadline, orderExpiresAt);
+
+  // Hỏi tuần tự (xong lượt này mới hẹn lượt sau). Đơn PAID ⇒ mở ô; giao dịch FAILED (chuyển thiếu tiền) ⇒ báo lỗi;
+  // đơn đã bị huỷ (máy chủ tự huỷ vì quá hạn trả, hoặc huỷ từ app) ⇒ dừng, thôi hiện mã QR. Hết giờ chờ vẫn hỏi
+  // thưa hơn để bắt chuyển khoản tới muộn hoặc lúc máy chủ huỷ đơn.
   useEffect(() => {
-    if (!sepay || sepayPhase !== 'waiting') return undefined;
+    if (!sepay || (sepayPhase !== 'waiting' && sepayPhase !== 'expired')) return undefined;
+    const every = sepayPhase === 'waiting' ? SEPAY_POLL_MS : SEPAY_EXPIRED_POLL_MS;
     let alive = true;
     let timer = null;
     const tick = async () => {
       let paid = false;
       let failed = false;
+      let canceled = false;
       try {
         const st = await api.getOrderStatus(orderId, jwt);
         paid = Boolean(st?.success && st.data?.isPaid);
-        if (!paid && sepay.paymentId != null) {
+        canceled = !paid && Boolean(st?.success) && ['CANCELED', 'CANCELLED'].includes(String(st.data?.status || '').toUpperCase());
+        if (!paid && !canceled && sepay.paymentId != null) {
           const p = await api.getPayment(jwt, sepay.paymentId);
           failed = Boolean(p?.success) && String(p.data?.status || '').toUpperCase() === 'FAILED';
         }
       } catch { /* mạng chập chờn: hỏi lại lượt sau */ }
       if (!alive) return;
       if (paid) { setSepayPhase('paid'); openAfterPaidRef.current?.(); return; }
+      if (canceled) { setSepayPhase('canceled'); return; }
       if (failed) { setSepayPhase('failed'); return; }
-      if (Date.now() >= sepayDeadline) { setSepayPhase('expired'); return; }
-      timer = setTimeout(tick, SEPAY_POLL_MS);
+      if (sepayPhase === 'waiting' && Date.now() >= waitUntil) { setSepayPhase('expired'); return; }
+      timer = setTimeout(tick, every);
     };
-    timer = setTimeout(tick, SEPAY_POLL_MS);
+    timer = setTimeout(tick, every);
     return () => { alive = false; clearTimeout(timer); };
-  }, [sepay, sepayPhase, sepayDeadline, orderId, jwt]);
+  }, [sepay, sepayPhase, waitUntil, orderId, jwt]);
+
+  // Đơn đã huỷ: khách có thể đã bỏ đi ⇒ tự về màn chính sau CANCELED_HOME_SEC giây.
+  useEffect(() => {
+    if (sepayPhase !== 'canceled') return undefined;
+    const id = setTimeout(() => { closeDialog(); goHome(); }, CANCELED_HOME_SEC * 1000);
+    return () => clearTimeout(id);
+  }, [sepayPhase, goHome]);
 
   useEffect(() => {
     if (!sepay || sepayPhase !== 'waiting') return undefined;
@@ -2014,7 +2185,8 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
   }
 
   if (sepay) {
-    const left = Math.max(0, Math.ceil((sepayDeadline - now) / 1000));
+    const left = Math.max(0, Math.ceil((waitUntil - now) / 1000));
+    const canceled = sepayPhase === 'canceled';
     const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     const showImage = Boolean(sepay.qrImage) && !qrImgFailed;
     const qrValue = showImage ? '' : (sepay.qrText || sepay.payLink);
@@ -2022,10 +2194,12 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
 
     return (
       <div className="screen">
-        <Header onBack={handleCancelPayment} title={t('pay.vietqr')} />
+        <Header onBack={canceled ? goHome : handleCancelPayment} title={t('pay.vietqr')} />
         <div className="vietqr-pay">
-          <div className={`vietqr-code ${showImage || qrValue ? '' : 'idle'}`}>
-            {showImage ? (
+          <div className={`vietqr-code ${!canceled && (showImage || qrValue) ? '' : 'idle'}`}>
+            {canceled ? (
+              <><XCircle size={48} /><span>{t('pay.canceledQr')}</span></>
+            ) : showImage ? (
               <img src={sepay.qrImage} alt={t('pay.qrAlt')} onError={() => setQrImgFailed(true)} />
             ) : qrValue ? (
               <QRCodeSVG value={qrValue} size={220} level="M" marginSize={2} />
@@ -2046,9 +2220,11 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
                 <code>{sepay.referenceId}</code>
               </div>
             )}
-            <p className="vietqr-note">
-              {t('pay.keepNote', { n: boxNo })}
-            </p>
+            {!canceled && (
+              <p className="vietqr-note">
+                {t('pay.keepNote', { n: boxNo })}
+              </p>
+            )}
 
             {sepayPhase === 'waiting' && (
               <>
@@ -2063,6 +2239,7 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
             )}
             {sepayPhase === 'expired' && <Msg type="error" text={t('pay.expired')} />}
             {sepayPhase === 'failed' && <Msg type="error" text={t('pay.failed')} />}
+            {canceled && <Msg type="error" text={t('pay.canceled')} />}
             {msg && <Msg type="error" text={msg} />}
 
             {simEnabled && sepay.paymentId != null && sepayPhase === 'waiting' && (
@@ -2084,7 +2261,9 @@ function PaymentScreen({ go, goHome, jwt, orderId, orderPin, orderCode, totalPri
 
             <div className="vietqr-actions">
               {sepayPhase === 'expired' && <Btn onClick={recheckSepay}><RefreshCw size={18} /> {t('pay.recheck')}</Btn>}
-              <Btn variant="secondary" onClick={handleCancelPayment} disabled={sepayPhase === 'paid'} loading={canceling}><X size={18} /> {t('pay.cancelRelease')}</Btn>
+              {canceled
+                ? <Btn onClick={goHome}><Home size={18} /> {t('pay.backHome')}</Btn>
+                : <Btn variant="secondary" onClick={handleCancelPayment} disabled={sepayPhase === 'paid'} loading={canceling}><X size={18} /> {t('pay.cancelRelease')}</Btn>}
             </div>
           </div>
         </div>
@@ -2345,18 +2524,22 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
   const [sending, setSending] = useState(false);
   const [msg, setMsg] = useState('');
 
+  // Tải sơ đồ khi vào màn rồi cập nhật mỗi BOX_REFRESH_MS (trước chỉ tải một lần: ô vừa được KTV đưa vào bảo
+  // trì vẫn chọn được, ô vừa có người báo vẫn hiện như chưa báo). Lượt định kỳ lỗi thì giữ sơ đồ, không báo lỗi.
   useEffect(() => {
     let alive = true;
-    api.getLockerLayout(activeLockerId)
+    const load = (silent) => api.getLockerLayout(activeLockerId)
       .then(res => {
         if (!alive) return;
         if (res.success && Array.isArray(res.data?.cells)) {
           setBoxes(res.data.cells.map(c => ({ ...c, boxId: c.id ?? c.boxId })));
-        } else setMsg(res.message || t('report.loadError'));
+        } else if (!silent) setMsg(res.message || t('report.loadError'));
       })
-      .catch(() => { if (alive) setMsg(t('report.net')); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
+      .catch(() => { if (alive && !silent) setMsg(t('report.net')); })
+      .finally(() => { if (alive && !silent) setLoading(false); });
+    load(false);
+    const id = setInterval(() => load(true), BOX_REFRESH_MS);
+    return () => { alive = false; clearInterval(id); };
   }, [activeLockerId]);
 
   const layout = boxPlacement(boxes);
@@ -2364,10 +2547,13 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
   const targetBox = target && target !== WHOLE_LOCKER ? boxes.find(b => b.boxId === target) : null;
   const targetBlocked = Boolean(targetBox && reportBoxStatus(targetBox).blocked);
 
-  // Mở màn báo hư kèm sẵn một ô (initialBoxId) mà ô đó đang bảo trì ⇒ bỏ chọn, để khách chọn ô khác.
+  // Ô đang chọn đang bảo trì (mở màn kèm sẵn ô đó, hoặc KTV vừa đưa ô vào bảo trì) ⇒ bỏ chọn và báo, để khách
+  // chọn ô khác.
   useEffect(() => {
-    if (targetBlocked) setTarget(null);
-  }, [targetBlocked]);
+    if (!targetBlocked) return;
+    setMsg(t('report.underMaintenance', { box: t('common.boxN', { n: targetBox.boxNumber }) }));
+    setTarget(null);
+  }, [targetBlocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickBox = (box, st) => {
     if (st.blocked) {

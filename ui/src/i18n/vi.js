@@ -4,6 +4,8 @@
 export default {
   // ─── Khung ứng dụng ───
   'app.online': 'Online',
+  'app.offline': 'Mất kết nối',
+  'app.cabinetOffline': 'Tủ mất kết nối',
   'lang.label': 'Ngôn ngữ',
 
   // ─── Dùng chung ───
@@ -57,6 +59,16 @@ export default {
   'home.rent.badge': '{n} ô trống sẵn sàng',
   'home.rent.badge_one': '{n} ô trống sẵn sàng',
   'home.rent.many': 'Nhiều',
+  'home.rent.paused': 'Tạm ngưng nhận đơn',
+
+  // ─── Tủ không nhận thuê / gửi mới (theo dữ liệu tủ tải mỗi 3 giây) ───
+  'block.title': 'Tạm chưa nhận đơn mới',
+  'block.offline': 'Kiosk đang mất kết nối máy chủ. Tạm chưa nhận thuê / gửi mới, vui lòng chờ trong giây lát.',
+  'block.cabinetOffline': 'Tủ đang mất kết nối nên tạm chưa nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
+  'block.MAINTENANCE': 'Tủ đang bảo trì nên tạm chưa nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
+  'block.INSTALLING': 'Tủ đang được lắp đặt, chưa nhận thuê / gửi.',
+  'block.NO_TECHNICIAN': 'Tủ tạm chưa nhận thuê / gửi mới (chưa có kỹ thuật viên phụ trách). Bạn vẫn mở được ô bằng mã.',
+  'block.paused': 'Tủ tạm ngưng nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
 
   // ─── Đăng nhập ───
   'login.title': 'Nhập thông tin',
@@ -141,6 +153,7 @@ export default {
   'manage.rentalOnly': 'Chỉ đơn thuê ô mới kết thúc được tại đây.',
   'manage.endAsk': 'Bạn đã lấy hết đồ và đóng cửa ô? Kết thúc thuê sẽ trả ô lại cho hệ thống.',
   'manage.ended': 'Ô đã được trả lại. Cảm ơn bạn đã dùng Lock.R!',
+  'manage.gone': 'Lượt dùng ô {n} vừa thay đổi (đã kết thúc hoặc cập nhật ở nơi khác). Sơ đồ đã được làm mới.',
   'manage.endedTitle': 'Đã kết thúc thuê',
   'manage.endFail': 'Không kết thúc thuê được, vui lòng thử lại.',
   'manage.extendOnApp': 'Gia hạn thuê hiện thực hiện trên app Lock.R — mở mục Đơn tủ, chọn đơn này.',
@@ -242,6 +255,9 @@ export default {
   'pay.simulate': 'Giả lập thanh toán (test)',
   'pay.recheck': 'Kiểm tra lại',
   'pay.cancelRelease': 'Huỷ & Trả lại ô tủ',
+  'pay.canceled': 'Đơn đã quá hạn thanh toán và được huỷ, ô tủ đã trả lại. Đừng chuyển khoản nữa. Nếu bạn đã lỡ chuyển, liên hệ hỗ trợ Lock.R để được hoàn tiền.',
+  'pay.canceledQr': 'Đơn đã huỷ',
+  'pay.backHome': 'Về màn hình chính',
   'pay.confirmTitle': 'Xác nhận thanh toán',
   'pay.confirmSub': 'Chuyển khoản VietQR để mở ô tủ {box}',
   'pay.orderCode': 'Mã đơn: {code}',

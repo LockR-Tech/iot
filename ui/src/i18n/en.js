@@ -3,6 +3,8 @@
 export default {
   // ─── App frame ───
   'app.online': 'Online',
+  'app.offline': 'Offline',
+  'app.cabinetOffline': 'Locker offline',
   'lang.label': 'Language',
 
   // ─── Shared ───
@@ -56,6 +58,16 @@ export default {
   'home.rent.badge': '{n} compartments free',
   'home.rent.badge_one': '{n} compartment free',
   'home.rent.many': 'Many',
+  'home.rent.paused': 'Not taking new orders',
+
+  // ─── Locker not taking new rentals / sends ───
+  'block.title': 'Not taking new orders',
+  'block.offline': 'The kiosk has lost connection to the server. New rentals and sends are paused, please wait a moment.',
+  'block.cabinetOffline': 'The locker is offline, so new rentals and sends are paused. You can still open a compartment with your code.',
+  'block.MAINTENANCE': 'The locker is under maintenance, so new rentals and sends are paused. You can still open a compartment with your code.',
+  'block.INSTALLING': 'The locker is being installed and does not take rentals or sends yet.',
+  'block.NO_TECHNICIAN': 'New rentals and sends are paused (no technician assigned yet). You can still open a compartment with your code.',
+  'block.paused': 'The locker is not taking new rentals or sends. You can still open a compartment with your code.',
 
   // ─── Sign-in ───
   'login.title': 'Sign in',
@@ -140,6 +152,7 @@ export default {
   'manage.rentalOnly': 'Only rental orders can be ended here.',
   'manage.endAsk': 'Have you taken everything and closed the door? Ending the rental returns the compartment to the system.',
   'manage.ended': 'The compartment has been returned. Thank you for using Lock.R!',
+  'manage.gone': 'Your use of compartment {n} just changed (ended or updated elsewhere). The layout has been refreshed.',
   'manage.endedTitle': 'Rental ended',
   'manage.endFail': 'Could not end the rental. Please try again.',
   'manage.extendOnApp': 'Rentals are extended in the Lock.R app — open Locker orders and choose this order.',
@@ -241,6 +254,9 @@ export default {
   'pay.simulate': 'Simulate payment (test)',
   'pay.recheck': 'Check again',
   'pay.cancelRelease': 'Cancel & release compartment',
+  'pay.canceled': 'The payment time ran out and the order was canceled; the compartment has been released. Do not transfer any more. If you already paid, contact Lock.R support for a refund.',
+  'pay.canceledQr': 'Order canceled',
+  'pay.backHome': 'Back to home',
   'pay.confirmTitle': 'Confirm payment',
   'pay.confirmSub': 'Pay by VietQR transfer to open compartment {box}',
   'pay.orderCode': 'Order code: {code}',
