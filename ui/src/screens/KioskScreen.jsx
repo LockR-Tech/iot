@@ -1368,7 +1368,8 @@ const normalizeVnPhone = (value) => {
   const digits = String(value || '').replace(/\D/g, '');
   return digits.startsWith('84') && digits.length === 11 ? `0${digits.slice(2)}` : digits;
 };
-const isSendCell = (box) => !['XL', 'LUGGAGE', 'DRONE'].includes(String(box?.cellType || '').toUpperCase());
+// F2-G18: gửi hàng nhận cả ô tiêu chuẩn lẫn ô vali (XL); chỉ ô drone là không nhận.
+const isSendCell = (box) => String(box?.cellType || '').toUpperCase() !== 'DRONE';
 // Màn kiosk ai đi ngang cũng thấy ⇒ chỉ hiện một phần email người nhận.
 const maskEmail = (email) => {
   const value = String(email || '').trim();
@@ -1532,7 +1533,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
   const [byDay, setByDay] = useState(false);
   // Đơn gửi: phí gửi đã gồm `included` giờ giữ hàng (tính từ lúc bỏ hàng), tối đa `max` giờ — mặc định
   // như catalog backend / BusinessConfig của mobile.
-  const [sendCfg, setSendCfg] = useState({ baseFee: 15000, included: 48, max: 168, quick: [48, 72, 96, 168] });
+  const [sendCfg, setSendCfg] = useState({ baseFee: 15000, baseFeeXl: 30000, included: 48, max: 168, quick: [48, 72, 96, 168] });
   const [sendHours, setSendHours] = useState(48);
   useEffect(() => {
     let alive = true;
@@ -1567,11 +1568,13 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
       setHours(Math.min(Math.max(int('app.order.rental-default-hours', 4), min), hourModeMax));
       // Cùng cách đọc với BusinessConfig.fromSettings (mobile): mốc nhanh ngoài khoảng bị bỏ.
       const baseFee = daily('app.order.send-base-fee', 15000);
+      // Ô vali có phí gửi riêng, đắt hơn ô thường (F2-G18).
+      const baseFeeXl = daily('app.order.send-base-fee-xl', 30000);
       const included = int('app.order.send-pickup-hours-limit', 48);
       const sendMax = Math.max(included, int('app.order.send-storage-max-hours', 168));
       let sendQuick = list(s['app.order.send-storage-quick-hours']).filter(h => Number.isInteger(h) && h >= included && h <= sendMax);
       if (!sendQuick.length) sendQuick = [included];
-      setSendCfg({ baseFee, included, max: sendMax, quick: sendQuick });
+      setSendCfg({ baseFee, baseFeeXl, included, max: sendMax, quick: sendQuick });
       setSendHours(included);
     }).catch(() => { /* giữ mặc định */ });
     return () => { alive = false; };
@@ -1600,13 +1603,10 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
   const priceFor = (h) => (DAILY_RATE > 0
     ? Math.floor(h / 24) * DAILY_RATE + Math.min((h % 24) * HOURLY_RATE, DAILY_RATE)
     : h * HOURLY_RATE);
-  // Giá gửi giữ h giờ = phí gửi + phần giờ vượt mức đã gồm tính như thuê ô STANDARD
-  // (OrderRules.sendStoragePrice ở server).
-  const stdDaily = Math.min(rates.standardDaily, rates.standard * 24);
-  const stdPrice = (h) => (stdDaily > 0
-    ? Math.floor(h / 24) * stdDaily + Math.min((h % 24) * rates.standard, stdDaily)
-    : h * rates.standard);
-  const sendPriceFor = (h) => sendCfg.baseFee + stdPrice(Math.max(0, h - sendCfg.included));
+  // Giá gửi giữ h giờ = phí gửi của loại ô (ô vali có phí riêng, đắt hơn) + phần giờ vượt mức đã gồm tính
+  // theo giá thuê của loại ô đang chọn — ô vali theo giá XL (F2-G18, OrderRules.sendStoragePrice ở server).
+  const sendBaseFee = isXl ? sendCfg.baseFeeXl : sendCfg.baseFee;
+  const sendPriceFor = (h) => sendBaseFee + priceFor(Math.max(0, h - sendCfg.included));
   const subtotal = isSend ? sendPriceFor(sendHours) : priceFor(hours);
 
   const promo = usePromo({ jwt, activeLockerId, subtotal });
@@ -1758,7 +1758,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
       {!sendCellOk && (
         <div className="promo-msg warn send-cell-warn" role="alert">
           <AlertTriangle size={14} />
-          <span>{t('send.cellOnlyStd', { box: <strong>{t('common.boxN', { n: selectedBox?.boxNumber })}</strong> })}</span>
+          <span>{t('send.cellDrone', { box: <strong>{t('common.boxN', { n: selectedBox?.boxNumber })}</strong> })}</span>
         </div>
       )}
 
@@ -1811,7 +1811,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
           ))}
         </div>
         <div className="order-rate">
-          {t('send.feeNote', { fee: fmt(sendCfg.baseFee), n: sendCfg.included })}
+          {t('send.feeNote', { fee: fmt(sendBaseFee), n: sendCfg.included })}
         </div>
       </div>
 
