@@ -216,7 +216,7 @@ export default {
   'send.switchToRental': 'Chuyển sang Thuê ô',
   'send.cellDrone': '{box} là ô drone, chỉ nhận hàng drone giao. Bấm quay lại để chọn ô tiêu chuẩn hoặc ô vali.',
   'send.storage': 'Thời gian giữ hàng',
-  'send.feeNote': 'Phí gửi {fee} đã gồm {n} giờ giữ hàng, tính từ lúc bạn bỏ hàng. Giữ lâu hơn tính thêm theo giá thuê của loại ô bạn chọn (ô vali theo giá ô vali).',
+  'send.feeNote': 'Phí gửi {fee} đã gồm {n} giờ giữ hàng, tính từ lúc bạn bỏ hàng. Ô vali có phí gửi riêng, đắt hơn ô thường. Giữ lâu hơn tính thêm theo giá thuê của loại ô bạn chọn (ô vali theo giá ô vali).',
   'send.fee': 'Phí gửi hàng',
   'send.notePlaceholder': 'Ví dụ: Hàng dễ vỡ, quần áo...',
   'send.codeNote': 'Sau khi bạn bỏ hàng, Lock.R gửi mã lấy hàng cho người nhận qua email. Bạn không xem được mã này.',

@@ -215,7 +215,7 @@ export default {
   'send.switchToRental': 'Switch to Rent a box',
   'send.cellDrone': '{box} is a drone box and only takes drone deliveries. Go back and pick a standard or luggage box.',
   'send.storage': 'Storage time',
-  'send.feeNote': 'The {fee} sending fee includes {n} hours of storage, counted from when you drop the parcel. Longer storage is charged at the rental rate of the box type you picked (luggage boxes at the luggage rate).',
+  'send.feeNote': 'The {fee} sending fee includes {n} hours of storage, counted from when you drop the parcel. Luggage boxes have their own, higher sending fee. Longer storage is charged at the rental rate of the box type you picked (luggage boxes at the luggage rate).',
   'send.fee': 'Sending fee',
   'send.notePlaceholder': 'e.g. Fragile, clothes...',
   'send.codeNote': 'After you drop the parcel, Lock.R emails the pickup code to the recipient. You will not see this code.',
