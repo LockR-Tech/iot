@@ -1368,7 +1368,8 @@ const normalizeVnPhone = (value) => {
   const digits = String(value || '').replace(/\D/g, '');
   return digits.startsWith('84') && digits.length === 11 ? `0${digits.slice(2)}` : digits;
 };
-const isSendCell = (box) => !['XL', 'LUGGAGE', 'DRONE'].includes(String(box?.cellType || '').toUpperCase());
+// F2-G18: gửi hàng nhận cả ô tiêu chuẩn lẫn ô vali (XL); chỉ ô drone là không nhận.
+const isSendCell = (box) => String(box?.cellType || '').toUpperCase() !== 'DRONE';
 // Màn kiosk ai đi ngang cũng thấy ⇒ chỉ hiện một phần email người nhận.
 const maskEmail = (email) => {
   const value = String(email || '').trim();
@@ -1600,13 +1601,9 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
   const priceFor = (h) => (DAILY_RATE > 0
     ? Math.floor(h / 24) * DAILY_RATE + Math.min((h % 24) * HOURLY_RATE, DAILY_RATE)
     : h * HOURLY_RATE);
-  // Giá gửi giữ h giờ = phí gửi + phần giờ vượt mức đã gồm tính như thuê ô STANDARD
-  // (OrderRules.sendStoragePrice ở server).
-  const stdDaily = Math.min(rates.standardDaily, rates.standard * 24);
-  const stdPrice = (h) => (stdDaily > 0
-    ? Math.floor(h / 24) * stdDaily + Math.min((h % 24) * rates.standard, stdDaily)
-    : h * rates.standard);
-  const sendPriceFor = (h) => sendCfg.baseFee + stdPrice(Math.max(0, h - sendCfg.included));
+  // Giá gửi giữ h giờ = phí gửi (như nhau mọi loại ô) + phần giờ vượt mức đã gồm tính theo giá thuê
+  // của loại ô đang chọn — ô vali theo giá XL (F2-G18, OrderRules.sendStoragePrice ở server).
+  const sendPriceFor = (h) => sendCfg.baseFee + priceFor(Math.max(0, h - sendCfg.included));
   const subtotal = isSend ? sendPriceFor(sendHours) : priceFor(hours);
 
   const promo = usePromo({ jwt, activeLockerId, subtotal });
@@ -1758,7 +1755,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
       {!sendCellOk && (
         <div className="promo-msg warn send-cell-warn" role="alert">
           <AlertTriangle size={14} />
-          <span>{t('send.cellOnlyStd', { box: <strong>{t('common.boxN', { n: selectedBox?.boxNumber })}</strong> })}</span>
+          <span>{t('send.cellDrone', { box: <strong>{t('common.boxN', { n: selectedBox?.boxNumber })}</strong> })}</span>
         </div>
       )}
 
