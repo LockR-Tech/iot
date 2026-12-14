@@ -30,6 +30,7 @@ import LottieAnimation from '../components/LottieAnimation';
 import { useT, tStatic, setLang, formatMoney } from '../i18n/LangContext.jsx';
 import { translate } from '../i18n/core.js';
 import { setConnection, STALE_MS } from '../connection.js';
+import { subscribeLockerEvents } from '../utils/realtime.js';
 
 
 // ============================================
@@ -147,6 +148,7 @@ export default function KioskScreen() {
   const secRef = useRef(0);
   const doorOpenSecRef = useRef(0);
   const [doorWaitSec, setDoorWaitSec] = useState(DOOR_WAIT_DEFAULT_SEC);
+  const [realtimeSeq, setRealtimeSeq] = useState(0);
   // Lần tải tủ thành công gần nhất (ms) và cờ "còn gọi được máy chủ" suy ra từ nó.
   const lastOkRef = useRef(Date.now());
   const [serverOk, setServerOk] = useState(true);
@@ -178,14 +180,26 @@ export default function KioskScreen() {
     })();
   }, []);
 
-  // Fetch locker info + layout (with periodic polling for real-time sync)
+  // Fetch locker info + layout (realtime SSE push + visibility resync + adaptive fallback polling)
   useEffect(() => {
     let ignore = false;
     if (!activeLockerId) return;
 
+    let sseLive = false;
+    let inFlight = false;
+    let queued = false;
+    let lastFetchAt = 0;
+
     // Lỗi mạng / máy chủ trước đây bị bỏ qua lặng lẽ: sơ đồ giữ dữ liệu cũ mãi mà vẫn báo "Online". Giờ ghi lại
     // lần tải được gần nhất; quá STALE_MS không tải được ⇒ báo mất kết nối (thanh trên + màn chính + màn chọn ô).
     const fetchLockerData = async () => {
+      if (ignore) return;
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      lastFetchAt = Date.now();
       try {
         const res = await api.getLockerById(activeLockerId, jwt || undefined);
         if (ignore || !res.success || !res.data) return;
@@ -200,6 +214,18 @@ export default function KioskScreen() {
         setConnection({ server: true, cabinet: typeof res.data.online === 'boolean' ? res.data.online : null });
         setLockerInfo({ ...res.data, boxes });
       } catch { /* mạng chập chờn — đồng hồ kiểm bên dưới báo khi quá lâu */ }
+      finally {
+        inFlight = false;
+        if (queued && !ignore) {
+          queued = false;
+          fetchLockerData();
+        }
+      }
+    };
+    const triggerRealtimeSync = () => {
+      if (ignore) return;
+      fetchLockerData();
+      setRealtimeSeq(s => s + 1);
     };
     const checkStale = () => {
       if (Date.now() - lastOkRef.current > STALE_MS) {
@@ -211,10 +237,32 @@ export default function KioskScreen() {
     setLockerInfo(null);
     lastOkRef.current = Date.now();
     fetchLockerData();
-    const intervalId = setInterval(() => { checkStale(); fetchLockerData(); }, 3000);
+
+    const unsubscribeSse = subscribeLockerEvents(api.lockerEventsUrl(activeLockerId), {
+      onEvent: triggerRealtimeSync,
+      onStatusChange: (live) => { sseLive = live; },
+    });
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      triggerRealtimeSync();
+    };
+    window.addEventListener('focus', onVisibleOrFocus);
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+
+    const intervalId = setInterval(() => {
+      checkStale();
+      const pollMs = sseLive ? 6000 : 2500;
+      if (Date.now() - lastFetchAt >= pollMs) {
+        fetchLockerData();
+      }
+    }, 2500);
 
     return () => {
       ignore = true;
+      unsubscribeSse();
+      window.removeEventListener('focus', onVisibleOrFocus);
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
       clearInterval(intervalId);
     };
   }, [jwt, activeLockerId]);
@@ -334,8 +382,8 @@ export default function KioskScreen() {
       {screen === 'otp' && <OtpScreen go={go} next={afterLogin} back={back} email={email} setJwt={setJwt} setTempToken={setTempToken} setUserName={setUserName} />}
       {screen === 'phone-otp' && <PhoneOtpScreen go={go} next={afterLogin} back={back} phone={phone} setJwt={setJwt} setTempToken={setTempToken} setUserName={setUserName} />}
       {screen === 'register' && <RegisterScreen go={go} next={afterLogin} goHome={goHome} tempToken={tempToken} setJwt={setJwt} setUserName={setUserName} />}
-      {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} rentBlock={rentBlock} activeLockerId={activeLockerId} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
-      {screen === 'report' && <ReportScreen goHome={goHome} jwt={jwt} userName={userName} lockerInfo={lockerInfo} activeLockerId={activeLockerId} initialBoxId={reportBoxId} showSuccess={showSuccess} />}
+      {screen === 'boxes' && <BoxSelectionScreen go={go} goHome={goHome} jwt={jwt} userName={userName} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} rentBlock={rentBlock} activeLockerId={activeLockerId} realtimeSeq={realtimeSeq} onReportBox={(boxId) => { setReportBoxId(boxId); go('report'); }} />}
+      {screen === 'report' && <ReportScreen goHome={goHome} jwt={jwt} userName={userName} lockerInfo={lockerInfo} activeLockerId={activeLockerId} initialBoxId={reportBoxId} realtimeSeq={realtimeSeq} showSuccess={showSuccess} />}
       {screen === 'order-info' && <OrderInfoScreen go={go} back={back} jwt={jwt} selectedBox={selectedBox} setSelectedBox={setSelectedBox} lockerInfo={lockerInfo} rentBlock={rentBlock} setOrderId={setOrderId} setOrderPin={setOrderPin} setOrderCode={setOrderCode} setTotalPrice={setTotalPrice} activeLockerId={activeLockerId} orderKind={orderKind} setOrderKind={setOrderKind} ownContact={loginMethod === 'email' ? { email } : { phone }} setSendReceiver={setSendReceiver} />}
       {screen === 'payment' && <PaymentScreen go={go} goHome={goHome} jwt={jwt} orderId={orderId} orderPin={orderPin} orderCode={orderCode} totalPrice={totalPrice} selectedBox={selectedBox} showSuccess={showSuccess} activeLockerId={activeLockerId} pinContact={loginMethod === 'email' ? { method: 'email', value: email } : { method: 'phone', value: phone }} lockerInfo={lockerInfo} doorWaitSec={doorWaitSec} finishSession={finishSession} orderKind={orderKind} sendReceiver={sendReceiver} />}
       {screen === 'staff' && <StaffScreen goHome={goHome} showSuccess={showSuccess} lockerInfo={lockerInfo} activeLockerId={activeLockerId} doorWaitSec={doorWaitSec} finishSession={finishSession} />}
@@ -1029,7 +1077,7 @@ const BOX_LEGEND = [
   ['fault', 'boxes.legend.fault'],
 ];
 
-function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, rentBlock, activeLockerId, onReportBox }) {
+function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, rentBlock, activeLockerId, realtimeSeq, onReportBox }) {
   const { t } = useT();
   const [boxes, setBoxes] = useState([]);
   const [myOrders, setMyOrders] = useState([]);
@@ -1058,14 +1106,15 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
   const myOrdersRef = useRef([]);
   useEffect(() => { myOrdersRef.current = myOrders; }, [myOrders]);
 
-  // `silent`: lượt cập nhật định kỳ — không hiện "Đang tải", không xoá/hiện lỗi, không tải lại đơn của khách.
-  const fetchData = useCallback(async ({ silent = false } = {}) => {
+  // `silent`: lượt cập nhật định kỳ — không hiện "Đang tải", không xoá/hiện lỗi, không tải lại đơn của khách
+  // trừ khi `withOrders: true` (có tín hiệu realtime đổi trạng thái tủ/đơn).
+  const fetchData = useCallback(async ({ silent = false, withOrders = false } = {}) => {
     const seq = ++fetchSeqRef.current;
     if (!silent) { setLoading(true); setMsg(''); }
     try {
       const [boxesRes, ordersRes, layoutRes] = await Promise.all([
         api.getAllBoxes(activeLockerId, jwt),
-        jwt && !silent ? api.getMyOrders(jwt) : Promise.resolve(null),
+        jwt && (!silent || withOrders) ? api.getMyOrders(jwt) : Promise.resolve(null),
         api.getLockerLayout(activeLockerId)
       ]);
       if (seq !== fetchSeqRef.current) return;
@@ -1114,6 +1163,12 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
     const id = setInterval(() => fetchData({ silent: true }), BOX_REFRESH_MS);
     return () => clearInterval(id);
   }, [fetchData]);
+
+  // Tín hiệu SSE từ máy chủ (cửa mở/đóng, đơn thay đổi, KTV xử lý ô…) ⇒ đồng bộ ngay sơ đồ + đơn của khách.
+  useEffect(() => {
+    if (!realtimeSeq) return;
+    fetchData({ silent: true, withOrders: Boolean(jwt) });
+  }, [realtimeSeq, fetchData, jwt]);
 
   // Đơn của khách cũng đổi ở nơi khác (kết thúc / gia hạn thuê trên app, KTV xử lý) ⇒ tải lại định kỳ, không chỉ
   // lúc vào màn: trước đây ô vẫn hiện "Của bạn" và bấm mở / kết thúc thì báo lỗi.
@@ -2481,7 +2536,7 @@ const REPORT_REASONS = [
 ];
 const WHOLE_LOCKER = 'LOCKER';
 
-function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initialBoxId, showSuccess }) {
+function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initialBoxId, realtimeSeq, showSuccess }) {
   const { t } = useT();
   const [boxes, setBoxes] = useState([]);
   const [target, setTarget] = useState(initialBoxId ?? null);   // boxId | WHOLE_LOCKER | null
@@ -2508,6 +2563,19 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
     const id = setInterval(() => load(true), BOX_REFRESH_MS);
     return () => { alive = false; clearInterval(id); };
   }, [activeLockerId]);
+
+  useEffect(() => {
+    if (!realtimeSeq || !activeLockerId) return undefined;
+    let alive = true;
+    api.getLockerLayout(activeLockerId)
+      .then(res => {
+        if (alive && res.success && Array.isArray(res.data?.cells)) {
+          setBoxes(res.data.cells.map(c => ({ ...c, boxId: c.id ?? c.boxId })));
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [realtimeSeq, activeLockerId]);
 
   const layout = boxPlacement(boxes);
   const ordered = layout ? boxes : [...boxes].sort((a, b) => (a.boxNumber ?? 0) - (b.boxNumber ?? 0));

@@ -97,7 +97,11 @@ export function countFreeRentableBoxes(cells) {
 export function resolveBoxVisualState(box, myOrder) {
   const effectiveStatus = resolveEffectiveStatus(box);
   const isDrone = isDroneCell(box);
-  const activeOwnerOrder = myOrder && isManageableOrderBoxStatus(effectiveStatus) ? myOrder : null;
+  const orderStatus = String(myOrder?.status || '').toUpperCase();
+  // Nếu đơn đang chứa đồ/quá hạn (STORING/RETURNED), KHÔNG BAO GIỜ cho phép ô hiển thị "Trống" để thuê mới
+  // ngay cả khi trạng thái ô từng bị lệch tạm thời về AVAILABLE.
+  const orderInBoxLocked = myOrder && ['STORING', 'RETURNED'].includes(orderStatus) && effectiveStatus === 'AVAILABLE';
+  const activeOwnerOrder = myOrder && (isManageableOrderBoxStatus(effectiveStatus) || orderInBoxLocked) ? myOrder : null;
 
   if (effectiveStatus === 'FAULT') {
     return {
