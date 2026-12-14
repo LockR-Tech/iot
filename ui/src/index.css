@@ -1459,10 +1459,28 @@ html, body, #root {
 .cabinet .box-item.drone { border-color: #a5b4fc; background: linear-gradient(180deg, #eef2ff 0%, #dfe5ff 100%); }
 .cabinet .box-item.drone .box-status { background: #c7d2fe; color: #3730a3; }
 .cabinet .box-item.drone .door-icon { color: #6366f1; }
-.cabinet .box-item.offline { background: repeating-linear-gradient(135deg, #ecebe6 0 9px, #dfdeda 9px 18px); }
-.cabinet .box-item.offline .box-status { background: #fee2e2; color: #b91c1c; }
-.cabinet .box-item.offline .box-number { color: #94a3b8; }
-.cabinet .box-item.offline .door-icon { color: #ef4444; }
+.cabinet .box-item.offline,
+.cabinet .box-item.fault { background: repeating-linear-gradient(135deg, #ecebe6 0 9px, #dfdeda 9px 18px); border-color: #fca5a5; }
+.cabinet .box-item.offline .box-status,
+.cabinet .box-item.fault .box-status { background: #fee2e2; color: #b91c1c; }
+.cabinet .box-item.offline .box-number,
+.cabinet .box-item.fault .box-number { color: #94a3b8; }
+.cabinet .box-item.offline .door-icon,
+.cabinet .box-item.fault .door-icon { color: #ef4444; }
+.cabinet .box-item.pending-check { border-color: #fb923c; background: linear-gradient(180deg, #fff7ed 0%, #ffedd5 100%); }
+.cabinet .box-item.pending-check .box-status { background: #ffedd5; color: #c2410c; }
+.cabinet .box-item.pending-check .door-icon { color: #ea580c; }
+.cabinet .box-item.pending-check.yours-ring { box-shadow: inset 0 0 0 2px #3b82f6; cursor: pointer; }
+.cabinet .box-item.out-of-service { background: #f1f5f9; border-color: #cbd5e1; opacity: 0.78; }
+.cabinet .box-item.out-of-service .box-status { background: #e2e8f0; color: #475569; }
+.cabinet .box-item.out-of-service .box-number { color: #64748b; }
+.cabinet .box-item.out-of-service .door-icon { color: #64748b; }
+.cabinet .box-item.cleaning { border-color: #67e8f9; background: linear-gradient(180deg, #ecfeff 0%, #cffafe 100%); }
+.cabinet .box-item.cleaning .box-status { background: #cffafe; color: #0e7490; }
+.cabinet .box-item.cleaning .door-icon { color: #0891b2; }
+.cabinet .box-item.door-open { border-color: #f59e0b; background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%); }
+.cabinet .box-item.door-open .box-status { background: #fde68a; color: #b45309; }
+.cabinet .box-item.door-open .door-icon { color: #d97706; }
 .cabinet .box-item:disabled:hover { transform: none; }
 
 /* Màn báo ô hư: ô đã có báo lỗi viền đỏ, ô đang chọn viền đỏ */
@@ -1470,6 +1488,10 @@ html, body, #root {
 .cabinet .box-item.report-box.reported { border-color: #fca5a5; }
 .cabinet .box-item.report-box.reported .box-status { background: #fee2e2; color: #b91c1c; }
 .cabinet .box-item.report-box.offline .box-status { background: #fee2e2; color: #b91c1c; }
+.cabinet .box-item.report-box.out-of-service { cursor: not-allowed; }
+.cabinet .box-item.report-box.out-of-service .box-status { background: #e2e8f0; color: #475569; }
+.cabinet .box-item.report-box.cleaning { cursor: not-allowed; }
+.cabinet .box-item.report-box.cleaning .box-status { background: #cffafe; color: #0e7490; }
 .cabinet .box-item.report-box.selected { border-color: #dc2626; background: linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%); box-shadow: 0 0 0 3px #ef4444, 0 10px 22px rgba(220, 38, 38, 0.35); }
 .cabinet .box-item.report-box.selected .box-status { background: #dc2626; color: #fff; }
 .cabinet .box-item.report-box.selected .door-check { background: #dc2626; }
@@ -1481,6 +1503,10 @@ html, body, #root {
 .box-legend .lg.selected { background: #2563eb; }
 .box-legend .lg.rented { background: #f59e0b; }
 .box-legend .lg.drone { background: #6366f1; }
+.box-legend .lg.pending-check { background: #ea580c; }
+.box-legend .lg.out-of-service { background: #6b7280; }
+.box-legend .lg.cleaning { background: #0891b2; }
+.box-legend .lg.fault,
 .box-legend .lg.offline { background: #ef4444; }
 .box-legend .lg.booked { background: #7c3aed; }
 /* "Ô của bạn": vòng xanh trên nền xanh nhạt như cửa ô, để khác chấm "Đang chọn" xanh đặc */
