@@ -1,5 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import * as api from '../api';
+import {
+  countFreeRentableBoxes,
+  isDroneCell,
+  mergeBoxesWithLayout,
+  reportBoxStatus,
+  resolveBoxVisualState,
+  resolveEffectiveStatus,
+} from '../utils/boxStatus.js';
 import { sendPhoneOtp, toE164Vn, phoneAuthMessage } from '../firebase';
 import {
   Lock, Package, Smartphone, Mail, ArrowLeft, MapPin,
@@ -71,9 +79,7 @@ function rentBlockOf(lockerInfo, serverOk) {
 // Số ô trống khách thuê được — cùng cách đếm với màn chọn ô: AVAILABLE, cửa không đang mở, không phải ô drone.
 // Màn chính trước đây dùng `availableBoxes` của máy chủ (đếm cả ô đang mở cửa) nên hai màn lệch nhau.
 function freeCellCount(cells) {
-  if (!Array.isArray(cells) || cells.length === 0) return null;
-  return cells.filter(c => String(c.status || '').toUpperCase() === 'AVAILABLE'
-    && c.doorOpen !== true && c.cellType !== 'DRONE').length;
+  return countFreeRentableBoxes(cells);
 }
 
 let doorAudio = null;
@@ -1017,7 +1023,10 @@ const BOX_LEGEND = [
   ['booked', 'boxes.legend.booked'],
   ['yours', 'boxes.legend.yours'],
   ['drone', 'boxes.legend.drone'],
-  ['offline', 'boxes.legend.fault'],
+  ['pending-check', 'boxes.legend.pendingCheck'],
+  ['out-of-service', 'boxes.legend.outOfService'],
+  ['cleaning', 'boxes.legend.cleaning'],
+  ['fault', 'boxes.legend.fault'],
 ];
 
 function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelectedBox, lockerInfo, rentBlock, activeLockerId, onReportBox }) {
@@ -1046,6 +1055,8 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
 
   // Số thứ tự lượt tải: lượt cũ về sau lượt mới thì bỏ, không để trạng thái cũ đè trạng thái mới.
   const fetchSeqRef = useRef(0);
+  const myOrdersRef = useRef([]);
+  useEffect(() => { myOrdersRef.current = myOrders; }, [myOrders]);
 
   // `silent`: lượt cập nhật định kỳ — không hiện "Đang tải", không xoá/hiện lỗi, không tải lại đơn của khách.
   const fetchData = useCallback(async ({ silent = false } = {}) => {
@@ -1059,17 +1070,29 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
       ]);
       if (seq !== fetchSeqRef.current) return;
 
-      if (boxesRes.success && Array.isArray(boxesRes.data)) {
-        let mergedBoxes = boxesRes.data;
-        if (layoutRes.success && Array.isArray(layoutRes.data?.cells)) {
-          mergedBoxes = mergedBoxes.map(b => {
-             const cell = layoutRes.data.cells.find(c => c.boxNumber === b.boxNumber);
-             // Trạng thái lấy theo layout (giống app + web admin): ô tắt hoạt động là "OUT_OF_SERVICE", còn /boxes
-             // trả trạng thái thô "AVAILABLE" ⇒ kiosk từng hiện "Trống" mà bấm đặt lại bị từ chối.
-             return { ...b, status: cell?.status ?? b.status, cellType: cell?.cellType, rowIndex: cell?.rowIndex, colIndex: cell?.colIndex, doorOpen: cell?.doorOpen === true };
-          });
-        }
+      const boxesList = boxesRes.success && Array.isArray(boxesRes.data) ? boxesRes.data : [];
+      const layoutCells = layoutRes.success && Array.isArray(layoutRes.data?.cells) ? layoutRes.data.cells : [];
+      if (boxesList.length > 0 || layoutCells.length > 0) {
+        const mergedBoxes = mergeBoxesWithLayout(boxesList, layoutCells);
         setBoxes(mergedBoxes);
+        // Nếu sơ đồ mới báo ô của một đơn từng quản lý vừa về AVAILABLE/FAULT/OUT_OF_SERVICE,
+        // tải lại ngay danh sách đơn thay vì đợi chu kỳ 15s để tránh lệch "Ô của bạn".
+        if (silent && jwt && myOrdersRef.current.length > 0) {
+          const staleOwned = mergedBoxes.some(b => {
+            const st = resolveEffectiveStatus(b);
+            if (['RESERVED', 'BOOKED', 'OCCUPIED', 'RENTED', 'IN_USE', 'STORING'].includes(st)) {
+              return false;
+            }
+            return myOrdersRef.current.some(o =>
+              isActiveManageableOrder(o) && (o.sendBoxId === b.boxId || o.receiveBoxId === b.boxId)
+            );
+          });
+          if (staleOwned) {
+            api.getMyOrders(jwt)
+              .then(res => { if (res?.success && Array.isArray(res.data)) setMyOrders(res.data); })
+              .catch(() => {});
+          }
+        }
       } else if (!silent) {
         setMsg(boxesRes.message || t('boxes.loadError'));
       }
@@ -1122,16 +1145,16 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
   useEffect(() => {
     if (!selectedBox) return;
     const current = boxes.find(b => (b.boxId ?? b.id) === selectedBox.boxId);
-    if (current && String(current.status || '').toUpperCase() !== 'AVAILABLE') {
+    if (current && (resolveEffectiveStatus(current) !== 'AVAILABLE' || current.doorOpen === true || isDroneCell(current))) {
       setSelectedBox(null);
       notify(t('boxes.selectedGone', { n: selectedBox.boxNumber }), { tone: 'warn' });
     }
   }, [boxes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle Box Click
-  const handleBoxClick = (box, isAvail, myOrder) => {
-    if (myOrder) {
-      setManageBox({ box, order: myOrder });
+  const handleBoxClick = (box, isAvail, ownerOrder) => {
+    if (ownerOrder) {
+      setManageBox({ box, order: ownerOrder });
     } else if (isAvail) {
       setSelectedBox({ ...box, boxId: box.boxId ?? box.id });
     }
@@ -1211,17 +1234,11 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
   // parent chỉ poll best-effort mỗi 3s, có thể chậm hơn sau khi vừa đặt tủ.
   const displayBoxes = boxes.length > 0
     ? boxes
-    : (lockerInfo?.boxes?.map(b => ({
-        boxId: b.id || b.boxId,
-        boxNumber: b.boxNumber,
-        status: b.status,
-        cellType: b.cellType,
-        type: b.cellType,
-      })) || []);
+    : mergeBoxesWithLayout([], lockerInfo?.boxes);
 
   // Tính số ô trống hiện tại để hiển thị
   // Ô DRONE chỉ nhận hàng drone thả (backend: DRONE_CELL_RESTRICTED) nên không tính là ô trống để thuê.
-  const availableCount = displayBoxes.filter(b => b.status === 'AVAILABLE' && !b.doorOpen && b.cellType !== 'DRONE' && b.type !== 'DRONE').length;
+  const availableCount = countFreeRentableBoxes(displayBoxes) ?? 0;
   const layout = boxPlacement(displayBoxes);
   // Không có toạ độ thật thì xếp theo số ô cho dễ tìm.
   const orderedBoxes = layout ? displayBoxes : [...displayBoxes].sort((a, b) => (a.boxNumber ?? 0) - (b.boxNumber ?? 0));
@@ -1278,53 +1295,20 @@ function BoxSelectionScreen({ go, goHome, jwt, userName, selectedBox, setSelecte
 
           <Cabinet layout={layout}>
         {orderedBoxes.map(box => {
-          const myOrder = myOrders.find(o =>
+          const matchedOrder = myOrders.find(o =>
             isActiveManageableOrder(o)
             && (o.sendBoxId === box.boxId || o.receiveBoxId === box.boxId)
           );
-          
-          const status = String(box.status || '').toUpperCase();
-          const isDrone = box.cellType === 'DRONE' || box.type === 'DRONE';
-          // Ô trống mà cảm biến báo cửa đang mở: máy chủ không giao cho khách mới tới khi cửa đóng (F3-G26).
-          const doorOpenFree = status === 'AVAILABLE' && !isDrone && box.doorOpen === true;
-          const isAvail = status === 'AVAILABLE' && !isDrone && !doorOpenFree;
-          // Chỉ AVAILABLE mới là "Trống". Trạng thái lạ (vd OUT_OF_SERVICE) trước đây rơi về "Trống"
-          // nên ô trông như chọn được mà bấm không ăn.
-          let statusText = t('boxes.status.unusable');
-          let boxClass = 'offline';
-
-          if (myOrder) {
-            statusText = t('boxes.status.yours');
-            boxClass = 'yours';
-          } else if (isDrone) {
-            statusText = t('boxes.status.drone');
-            boxClass = 'drone';
-          } else if (isAvail) {
-            statusText = t('boxes.status.free');
-            boxClass = 'available';
-          } else if (doorOpenFree) {
-            statusText = t('boxes.status.doorOpen');
-          } else if (['RENTED', 'OCCUPIED', 'STORING'].includes(status)) {
-            statusText = t('boxes.status.inUse'); boxClass = 'rented';
-          } else if (['BOOKED', 'RESERVED'].includes(status)) {
-            statusText = t('boxes.status.booked'); boxClass = 'booked';
-          } else if (status === 'FAULT') {
-            statusText = t('boxes.status.fault');
-          } else if (status === 'PENDING_CHECK') {
-            statusText = t('boxes.status.pendingCheck');
-          } else if (['OUT_OF_SERVICE', 'MAINTENANCE', 'OFFLINE'].includes(status)) {
-            statusText = t('boxes.status.maintenance');
-          }
-
-          const sel = selectedBox?.boxId === box.boxId;
+          const visual = resolveBoxVisualState(box, matchedOrder);
+          const sel = visual.isAvail && selectedBox?.boxId === box.boxId;
 
           return (
             <button key={box.boxId}
-              onClick={() => handleBoxClick(box, isAvail, myOrder)}
-              disabled={!isAvail && !myOrder}
+              onClick={() => handleBoxClick(box, visual.isAvail, visual.canManage ? visual.ownerOrder : null)}
+              disabled={!visual.isAvail && !visual.canManage}
               style={layout?.place.get(box.boxId)}
-              className={`box-item ${boxClass} ${sel ? 'selected' : ''}`}>
-              <DoorFace box={box} statusText={sel ? t('boxes.status.selected') : statusText} selected={sel} />
+              className={`box-item ${visual.boxClass} ${sel ? 'selected' : ''}`}>
+              <DoorFace box={box} statusText={sel ? t('boxes.status.selected') : t(visual.statusKey)} selected={sel} />
             </button>
           );
         })}
@@ -1509,7 +1493,7 @@ function OrderInfoScreen({ go, back, jwt, selectedBox, setSelectedBox, lockerInf
     if (!selectedBox || creatingRef.current) return;
     const cell = lockerInfo?.boxes?.find(c => String(c.boxNumber) === String(selectedBox.boxNumber));
     if (!cell) return;
-    if (String(cell.status || '').toUpperCase() !== 'AVAILABLE' || cell.doorOpen === true) {
+    if (resolveEffectiveStatus(cell) !== 'AVAILABLE' || cell.doorOpen === true) {
       creatingRef.current = true;
       notify(t('boxes.selectedGone', { n: selectedBox.boxNumber }), { tone: 'warn' });
       setSelectedBox?.(null);
@@ -2496,23 +2480,6 @@ const REPORT_REASONS = [
   'report.reason.other',
 ];
 const WHOLE_LOCKER = 'LOCKER';
-
-// Ô đang ngưng dùng / bảo trì / vệ sinh: KTV hoặc admin đã chủ động đưa ra khỏi phục vụ, ô không chứa đồ của
-// khách ⇒ không cho báo (backend cũng từ chối). Trước đây màn này hiện mọi ô là "Chạm để chọn" nên khách báo
-// được ô đang bảo trì, KTV không xác nhận thì ô lại quay về bảo trì (F3-G25).
-const REPORT_MAINTENANCE_STATUSES = ['OUT_OF_SERVICE', 'MAINTENANCE', 'OFFLINE', 'CLEANING'];
-
-// Trạng thái hiện trên cửa ô ở màn báo hư — cùng cách gọi với màn chọn ô. `blocked` = không chọn được.
-function reportBoxStatus(box) {
-  const status = String(box.status || '').toUpperCase();
-  if (['FAULT', 'PENDING_CHECK'].includes(status)) return { key: 'report.status.reported', cls: 'reported' };
-  if (REPORT_MAINTENANCE_STATUSES.includes(status)) return { key: 'report.status.maintenance', cls: 'offline', blocked: true };
-  if (box.cellType === 'DRONE' || box.type === 'DRONE') return { key: 'report.status.drone' };
-  if (['RENTED', 'OCCUPIED', 'STORING'].includes(status)) return { key: 'report.status.inUse' };
-  if (['BOOKED', 'RESERVED'].includes(status)) return { key: 'report.status.booked' };
-  if (status === 'AVAILABLE') return { key: 'report.status.free' };
-  return { key: 'report.status.tap' };
-}
 
 function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initialBoxId, showSuccess }) {
   const { t } = useT();
