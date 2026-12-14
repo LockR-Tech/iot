@@ -58,15 +58,22 @@ test('PENDING_CHECK box never hides behind "yours"; owner can still open if orde
   assert.equal(faultVisual.canManage, false);
 });
 
-test('AVAILABLE box is NEVER marked as "yours" even if a stale order references it', () => {
+test('AVAILABLE box with stale INITIALIZED order is free, while active STORING/overdue order is never rentable', () => {
   const box = { boxId: 5, boxNumber: 5, cellType: 'STANDARD', status: 'AVAILABLE' };
-  const staleOrder = { id: 99, sendBoxId: 5, status: 'INITIALIZED', isPaid: true, pinCode: '654321' };
+  const staleInitOrder = { id: 99, sendBoxId: 5, status: 'INITIALIZED', isPaid: true, pinCode: '654321' };
+  const activeStoringOrder = { id: 100, sendBoxId: 5, status: 'STORING', isPaid: false, pinCode: '112233' };
 
-  const visual = resolveBoxVisualState(box, staleOrder);
-  assert.equal(visual.boxClass, 'available');
-  assert.equal(visual.statusKey, 'boxes.status.free');
-  assert.equal(visual.isAvail, true);
-  assert.equal(visual.canManage, false);
+  const initVisual = resolveBoxVisualState(box, staleInitOrder);
+  assert.equal(initVisual.boxClass, 'available');
+  assert.equal(initVisual.statusKey, 'boxes.status.free');
+  assert.equal(initVisual.isAvail, true);
+  assert.equal(initVisual.canManage, false);
+
+  const storingVisual = resolveBoxVisualState(box, activeStoringOrder);
+  assert.equal(storingVisual.boxClass, 'yours');
+  assert.equal(storingVisual.statusKey, 'boxes.status.yours');
+  assert.equal(storingVisual.isAvail, false);
+  assert.equal(storingVisual.canManage, true);
 });
 
 test('mergeBoxesWithLayout normalizes inactive AVAILABLE boxes to OUT_OF_SERVICE and handles missing /boxes', () => {
