@@ -22,6 +22,7 @@ from lockr_drone.camera import CameraStreamerServer
 from lockr_drone import tunnel
 from lockr_drone.delivery import DeliveryTracker
 from lockr_drone.release import ServoReleaser, gpio_backend_available
+from lockr_drone.blackbox import CRITICAL, INFO, WARNING, FlightRecorder
 
 log = logging.getLogger("bridge")
 SUMMARY_EVERY_S = 60
@@ -48,6 +49,30 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
     state = DroneState(battery_cells=settings.battery_cells)
+
+    # F1-G29 — hộp đen: ghi mọi chuyến bay (arm → disarm) xuống thẻ nhớ của Pi, kể cả khi mất mạng.
+    recorder = None
+    uploader = None
+    if settings.blackbox_enabled:
+        blackbox_dir = Path(settings.blackbox_dir) if settings.blackbox_dir else Path(__file__).with_name("blackbox")
+        recorder = FlightRecorder(
+            blackbox_dir, settings.drone_id, battery_cells=settings.battery_cells,
+            pre_roll_s=settings.blackbox_pre_roll_s, post_roll_s=settings.blackbox_post_roll_s,
+        )
+        log.info("Hộp đen bật: %s", blackbox_dir)
+        if not args.print_only and settings.blackbox_upload_url:
+            if settings.device_key:
+                from lockr_drone.flight_log_uploader import FlightLogUploader
+                uploader = FlightLogUploader(
+                    blackbox_dir, settings.drone_id, settings.device_key, settings.blackbox_upload_url,
+                    is_busy=lambda: recorder.recording,
+                    keep_days=settings.blackbox_keep_days, max_disk_mb=settings.blackbox_max_disk_mb,
+                )
+                recorder.on_closed = uploader.wake
+            else:
+                log.warning("Hộp đen chỉ lưu trên Pi: thiếu DEVICE_KEY nên không ký được bản tải lên máy chủ")
+        # Phiên dở của lần chạy trước (mất điện / khởi động lại giữa chuyến): đóng lại để tải lên.
+        threading.Thread(target=recorder.recover, name="blackbox-recover", daemon=True).start()
 
     publisher = None
     if not args.print_only:
@@ -92,6 +117,10 @@ def main() -> int:
 
     def run_release() -> None:
         result = releaser.release()
+        if recorder is not None:
+            recorder.event("PARCEL_RELEASE", INFO if result.ok else CRITICAL,
+                           "Servo đã nhả hàng" if result.ok else f"Servo không nhả được hàng: {result.error}",
+                           ok=result.ok, attempts=result.attempts, error=result.error, warning=result.warning)
         tracker.release_finished(result.ok, result.attempts, result.error, result.warning,
                                  releaser.details(result, settings.servo_gpio_pin, gpio))
 
@@ -161,14 +190,48 @@ def main() -> int:
         publisher.on_connected = tracker.request_target_now
         publisher.start()
 
-    reader = MavlinkReader(state, settings.mavlink_port, settings.mavlink_baud, settings.message_rate_hz)
+    reader = MavlinkReader(state, settings.mavlink_port, settings.mavlink_baud, settings.message_rate_hz,
+                           recorder=recorder, blackbox_rate_hz=settings.blackbox_rate_hz)
     reader.start()
+    if uploader is not None:
+        uploader.start()
+
+    # Mốc ghi vào hộp đen khi đổi (so với nhịp trước).
+    last_delivery_state = None
+    last_mqtt_connected = None
+
+    def record_milestones() -> None:
+        nonlocal last_delivery_state, last_mqtt_connected
+        delivery = tracker.snapshot()
+        recorder.set_mission(delivery.get("targetMissionId"), delivery.get("targetOrderId"))
+        if delivery["state"] != last_delivery_state:
+            if last_delivery_state is not None:
+                severity = (CRITICAL if delivery["state"] == "RELEASE_FAILED"
+                            else WARNING if delivery["state"] == "FAILED" else INFO)
+                recorder.event("DELIVERY_STATE", severity, delivery.get("message"),
+                               state=delivery["state"], previous=last_delivery_state,
+                               orderId=delivery.get("targetOrderId"), lockerId=delivery.get("targetLockerId"),
+                               markerId=delivery.get("targetMarkerId"))
+            last_delivery_state = delivery["state"]
+        if publisher is not None and publisher.connected != last_mqtt_connected:
+            if last_mqtt_connected is not None:
+                if publisher.connected:
+                    recorder.event("MQTT_CONNECTED", INFO, "Có lại kết nối máy chủ (MQTT)")
+                else:
+                    recorder.event("MQTT_DISCONNECTED", WARNING, "Mất kết nối máy chủ (MQTT)")
+            last_mqtt_connected = publisher.connected
 
     sequence = sent = dropped = 0
     last_summary = time.monotonic()
     try:
         while not stop.wait(settings.publish_interval_s):
             tracker.tick()
+            if recorder is not None:
+                try:
+                    record_milestones()
+                    recorder.tick()
+                except Exception:
+                    log.exception("Hộp đen lỗi trong nhịp chính")
             if releaser is not None and tracker.claim_release():
                 threading.Thread(target=run_release, name="servo-release", daemon=True).start()
             servo_test_req = tracker.claim_servo_test()
@@ -216,6 +279,10 @@ def main() -> int:
                 break
     finally:
         reader.stop()
+        if uploader is not None:
+            uploader.stop()
+        if recorder is not None:
+            recorder.shutdown()
         if quick_tunnel is not None:
             quick_tunnel.stop()
         if camera_server is not None:

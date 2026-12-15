@@ -25,6 +25,8 @@ bằng khoá của chính drone này; thiếu `DEVICE_KEY` thì mọi lệnh gia
 | `lockr_drone/signing.py` | chữ ký HMAC |
 | `lockr_drone/delivery.py` | nhiệm vụ giao hàng + quyết định khi nào xin mở nắp (ổn định, một lần, có hạn gửi lại) |
 | `lockr_drone/camera.py` | camera + dò ArUco + HUD + `/api/status` (trường `arucoVision.delivery`) |
+| `lockr_drone/blackbox.py` | hộp đen: ghi mỗi chuyến bay (arm → disarm) xuống thẻ nhớ — .tlog, sự kiện, đường bay (F1-G29) |
+| `lockr_drone/flight_log_uploader.py` | tải hộp đen đã đóng lên máy chủ khi drone đã đáp và có mạng |
 | `watch.py` | nghe lại từ broker và kiểm chữ ký (nghiệm thu) |
 | `deploy/lockr-drone.service` | dịch vụ systemd |
 
@@ -78,6 +80,27 @@ File dịch vụ ghi sẵn user `lockr` và đường dẫn `/home/lockr/lockr-d
 - `Autopilot sysid=… — xin tần suất message` — đã nghe được heartbeat.
 - `Đã kết nối broker …` / `Mất kết nối broker …` — mạng của Pi.
 - Mỗi phút một dòng tổng kết: `mqtt=… mavlink=… · đã gửi N, bỏ M`.
+- `Bắt đầu ghi hộp đen phiên …` / `Đã đóng hộp đen phiên … (DISARMED): … giây bay, … m, … sự kiện` / `Đã tải hộp đen phiên … lên máy chủ` — hộp đen (§ Hộp đen chuyến bay).
+
+## Hộp đen chuyến bay (F1-G29)
+
+Giống hộp đen máy bay: ghi **ngay trên drone**, không cần mạng. Mỗi lần autopilot arm là một phiên; phiên đóng 10 giây sau khi disarm (`BLACKBOX_POST_ROLL_S`). Có cả 30 giây trước lúc arm (`BLACKBOX_PRE_ROLL_S`) để thấy tình trạng ngay trước khi cất cánh. Chuyến bay không gắn đơn (bay thử, bay tay) cũng được ghi.
+
+| File (trong phiên) | Nội dung |
+|---|---|
+| `flight.tlog` | mọi bản tin MAVLink từ Pixhawk, nguyên byte + mốc thời gian (định dạng .tlog chuẩn) — mở bằng Mission Planner hoặc [UAV Log Viewer](https://plot.ardupilot.org) |
+| `events.jsonl` | arm/disarm, đổi chế độ, cất/hạ cánh, GPS mất/có lại, pin dưới 30/20/10 %, cảnh báo autopilot (STATUSTEXT), nghiêng > 60°, mất/có lại autopilot, mất/có lại MQTT, nhận/bỏ nhiệm vụ, trạng thái giao hàng, servo nhả hàng |
+| `track.jsonl` | đường bay rút gọn mỗi giây một điểm để vẽ lại trên bản đồ |
+| `manifest.json` | tóm tắt (thời gian bay, quãng đường, độ cao / tốc độ lớn nhất, pin đầu–cuối–thấp nhất, nghiêng lớn nhất, chế độ đã dùng, số cảnh báo) + SHA-256 từng file |
+
+Thư mục `~/lockr-drone/blackbox/`: `active/` (đang ghi) → `outbox/` (đã đóng, chờ tải) → `uploaded/` (đã lên máy chủ, giữ `BLACKBOX_KEEP_DAYS` ngày) hoặc `rejected/` (máy chủ từ chối, lý do trong `reason.txt`).
+
+- Ghi liên tục, fsync mỗi 5 giây: mất mạng không mất gì; mất điện chỉ mất vài giây cuối. Bridge khởi động lại giữa chuyến ⇒ lần chạy sau đóng phiên dở là `INTERRUPTED`, tóm tắt dựng lại từ chính file .tlog. Mất autopilot quá 120 giây ⇒ đóng phiên `AUTOPILOT_LOST`.
+- Hộp đen xin thêm autopilot `ATTITUDE`, `EKF_STATUS_REPORT`, `VIBRATION`, `SERVO_OUTPUT_RAW`, `RC_CHANNELS`, `BATTERY_STATUS`, `NAV_CONTROLLER_OUTPUT`, `MISSION_CURRENT` và tăng nhịp vị trí / tốc độ lên `BLACKBOX_RATE_HZ` (mặc định 5 Hz) — vẫn chỉ là yêu cầu tần suất, không gửi lệnh điều khiển nào. Khoảng 1–2 MB mỗi 10 phút bay, nén còn khoảng một phần ba.
+- Tải lên: đáp xong (không còn phiên đang ghi) và có mạng ⇒ `POST https://api.locker-drone.tech/api/drone-flight-logs`, ký bằng `DEVICE_KEY` như telemetry (hợp đồng § 7). Lỗi mạng / máy chủ ⇒ giữ trong `outbox/`, thử lại giãn dần 1 → 30 phút. Không có `DEVICE_KEY` ⇒ chỉ lưu trên Pi.
+- Admin xem ở web: *Drone › Hộp đen chuyến bay* (danh sách chuyến, dòng thời gian sự kiện, đường bay trên bản đồ, tải file gốc).
+- File `.bin` của Pixhawk (thẻ SD của autopilot, đủ cảm biến tần số cao) vẫn do ArduPilot tự ghi; cần thì rút thẻ hoặc tải bằng Mission Planner — Pi chưa tự kéo về.
+- Xem nhanh trên Pi: `ls ~/lockr-drone/blackbox/*/` · `zcat ~/lockr-drone/blackbox/uploaded/<phiên>/events.jsonl.gz`.
 
 ## Nhận diện ArUco → mở nắp trượt tủ
 
