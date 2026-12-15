@@ -20,6 +20,13 @@ log = logging.getLogger("mavlink")
 WANTED = (
     "GLOBAL_POSITION_INT", "GPS_RAW_INT", "SYS_STATUS", "VFR_HUD", "EXTENDED_SYS_STATE",
 )
+# F1-G29 — hộp đen xin thêm (nếu autopilot không hỗ trợ message nào thì bỏ qua, không xin lại):
+# nhanh = tư thế, vị trí, tốc độ theo BLACKBOX_RATE_HZ; chậm = sức khoẻ EKF, rung, đầu ra động cơ, RC, pin.
+BLACKBOX_FAST = ("ATTITUDE", "GLOBAL_POSITION_INT", "VFR_HUD")
+BLACKBOX_SLOW = {
+    "EKF_STATUS_REPORT": 1, "VIBRATION": 1, "BATTERY_STATUS": 1, "MISSION_CURRENT": 1,
+    "SERVO_OUTPUT_RAW": 2, "RC_CHANNELS": 2, "NAV_CONTROLLER_OUTPUT": 2,
+}
 # Cổng mở mà không có byte nào trong ngần này giây ⇒ đóng và mở lại.
 SILENCE_REOPEN_S = 10
 # Đã xin tần suất mà message vẫn không về ⇒ xin lại sau ngần này giây.
@@ -27,13 +34,28 @@ REREQUEST_AFTER_S = 5
 RECONNECT_DELAYS_S = (1, 2, 5, 10)
 
 
+def message_rates(rate_hz: float, blackbox_rate_hz: float | None = None) -> dict[str, float]:
+    """Tần suất (Hz) xin cho từng message. Có hộp đen ⇒ xin thêm và tăng nhịp nhóm nhanh (không giảm nhịp nào)."""
+    rates = {name: rate_hz for name in WANTED}
+    if blackbox_rate_hz:
+        for name in BLACKBOX_FAST:
+            rates[name] = max(rates.get(name, 0), blackbox_rate_hz)
+        for name, hz in BLACKBOX_SLOW.items():
+            rates[name] = max(rates.get(name, 0), hz)
+    return rates
+
+
 class MavlinkReader(threading.Thread):
-    def __init__(self, state: DroneState, port: str, baud: int, rate_hz: float):
+    def __init__(self, state: DroneState, port: str, baud: int, rate_hz: float,
+                 recorder=None, blackbox_rate_hz: float | None = None):
         super().__init__(name="mavlink-reader", daemon=True)
         self.state = state
         self.port = port
         self.baud = baud
         self.rate_hz = rate_hz
+        # F1-G29 — FlightRecorder (blackbox.py): nhận MỌI bản tin để ghi hộp đen; None = tắt.
+        self.recorder = recorder
+        self.rates = message_rates(rate_hz, blackbox_rate_hz if recorder is not None else None)
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
@@ -104,9 +126,10 @@ class MavlinkReader(threading.Thread):
             last_byte_at = now
 
             if kind == "HEARTBEAT":
-                # Bỏ heartbeat của trạm mặt đất, gimbal, thiết bị phụ.
+                # Bỏ heartbeat của trạm mặt đất, gimbal, thiết bị phụ (hộp đen vẫn ghi nguyên byte).
                 if (msg.autopilot == mavutil.mavlink.MAV_AUTOPILOT_INVALID
                         or msg.type == mavutil.mavlink.MAV_TYPE_GCS):
+                    self._record(msg, autopilot=False)
                     continue
                 source = (msg.get_srcSystem(), msg.get_srcComponent())
                 # Autopilot vừa xuất hiện, đổi id, hoặc im một lúc rồi có lại (khởi động lại):
@@ -118,10 +141,15 @@ class MavlinkReader(threading.Thread):
                     self._request_rates(link, target)
                     requested_at = now
                 last_heartbeat_at = now
-                self.state.apply(msg, mode=mavutil.mode_string_v10(msg))
+                mode = mavutil.mode_string_v10(msg)
+                self.state.apply(msg, mode=mode)
+                self._record(msg, autopilot=True, mode=mode)
             elif target is not None and msg.get_srcSystem() == target[0]:
                 last_seen[kind] = now
                 self.state.apply(msg)
+                self._record(msg, autopilot=True)
+            else:
+                self._record(msg, autopilot=False)
 
             if target is not None and requested_at is not None and now - requested_at > REREQUEST_AFTER_S:
                 missing = [name for name in WANTED if now - last_seen.get(name, 0) > REREQUEST_AFTER_S]
@@ -130,10 +158,21 @@ class MavlinkReader(threading.Thread):
                     self._request_rates(link, target, missing)
                 requested_at = now
 
-    def _request_rates(self, link, target, names=WANTED) -> None:
-        interval_us = int(1_000_000 / self.rate_hz)
-        for name in names:
-            message_id = getattr(mavutil.mavlink, f"MAVLINK_MSG_ID_{name}")
+    def _record(self, msg, autopilot: bool, mode: str | None = None) -> None:
+        """Hộp đen lỗi (thẻ đầy, hỏng file…) không được làm gián đoạn telemetry."""
+        if self.recorder is None:
+            return
+        try:
+            self.recorder.on_message(msg, autopilot=autopilot, mode=mode)
+        except Exception as error:
+            log.debug("Hộp đen bỏ một bản tin: %s", error)
+
+    def _request_rates(self, link, target, names=None) -> None:
+        for name in (self.rates if names is None else names):
+            message_id = getattr(mavutil.mavlink, f"MAVLINK_MSG_ID_{name}", None)
+            if message_id is None:
+                continue
+            interval_us = int(1_000_000 / self.rates.get(name, self.rate_hz))
             link.mav.command_long_send(
                 target[0], target[1],
                 mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
