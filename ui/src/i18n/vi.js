@@ -343,6 +343,19 @@ export default {
   'staff.invalidOrExpired': 'Mã không hợp lệ hoặc đã hết hạn',
   'staff.netFail': 'Không kết nối được máy chủ, chưa kiểm tra được mã. Vui lòng thử lại.',
 
+  // ─── Trả phí quá hạn tại kiosk (F2-G19) ───
+  'overdue.payHere': 'Trả phí quá hạn ngay tại đây',
+  'overdue.title': 'Trả phí quá hạn',
+  'overdue.preparing': 'Đang tính phí quá hạn...',
+  'overdue.intro': 'Đơn đã quá hạn lấy hàng. Quét mã VietQR để trả phụ phí quá hạn, tủ tự mở ô khi nhận được tiền.',
+  'overdue.fee': 'Phí quá hạn',
+  'overdue.orderCode': 'Mã đơn',
+  'overdue.note': 'Giữ màn hình này tới khi ô mở. Nếu bạn rời đi sau khi trả, mã lấy hàng vẫn mở được ô.',
+  'overdue.paidOpening': 'Đã nhận phí quá hạn. Đang mở ô...',
+  'overdue.failed': 'Chưa tạo được mã thanh toán. Vui lòng thử lại.',
+  'overdue.retry': 'Thử lại',
+  'overdue.back': 'Quay lại nhập mã',
+
   // ─── Màn hoàn tất ───
   'success.home': 'Về trang chủ',
   'success.countdown': 'Tự động đóng sau {n} giây',

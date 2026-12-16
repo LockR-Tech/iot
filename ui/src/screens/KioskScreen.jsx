@@ -2695,6 +2695,231 @@ function ReportScreen({ goHome, jwt, userName, lockerInfo, activeLockerId, initi
 // ============================================
 // STAFF
 // ============================================
+// ============================================
+// TRẢ PHÍ QUÁ HẠN TẠI KIOSK (F2-G19)
+// ============================================
+// Mã lấy hàng đúng nhưng đơn quá hạn còn nợ phụ phí: trả bằng VietQR ngay tại tủ, không cần đăng nhập. Quyền đến
+// từ chính mã (máy chủ kiểm mã của đơn ở đúng tủ này, có chống dò mã); số tiền do máy chủ tính từ đơn. Phí được
+// ghi nhận (chuyển khoản tại đây, hoặc người gửi / người nhận trả trên app) ⇒ `onPaid` nhập lại mã để mở ô.
+function OverduePayPanel({ lockerId, accessCode, onPaid, onBack }) {
+  const { t, lang } = useT();
+  const [pay, setPay] = useState(null);          // { amount, overtimeFee, orderCode, referenceId, qrImage, qrText, payLink }
+  const [phase, setPhase] = useState('loading'); // loading | waiting | expired | paid | stopped | error
+  const [msg, setMsg] = useState('');
+  const [deadline, setDeadline] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [qrImgFailed, setQrImgFailed] = useState(false);
+  const [simEnabled, setSimEnabled] = useState(false);
+  const [simulating, setSimulating] = useState(false);
+  const paidRef = useRef(false);
+
+  const fmt = (p) => formatMoney(p, lang);
+
+  const finish = () => {
+    if (paidRef.current) return;
+    paidRef.current = true;
+    setPhase('paid');
+    setTimeout(() => onPaid(), 800);
+  };
+
+  const start = async () => {
+    setPhase('loading'); setMsg('');
+    try {
+      const res = await api.overdueFeeCheckout(lockerId, accessCode);
+      const d = res?.data;
+      if (res?.success && d?.accepted && d.paid) { finish(); return; }
+      if (res?.success && d?.accepted) {
+        const qr = typeof d.qrCodeUrl === 'string' ? d.qrCodeUrl.trim() : '';
+        const qrIsImage = /^https?:\/\//i.test(qr);
+        const next = {
+          amount: Number(d.amount) || 0,
+          overtimeFee: Number(d.overtimeFee) || 0,
+          orderCode: d.orderCode || '',
+          referenceId: d.referenceId || '',
+          qrImage: qrIsImage ? qr : '',
+          qrText: qrIsImage ? '' : qr,
+          payLink: typeof d.paymentUrl === 'string' ? d.paymentUrl : '',
+        };
+        if (!next.qrImage && !next.qrText && !next.payLink) {
+          setPhase('error'); setMsg(t('pay.qrFailOther'));
+          return;
+        }
+        setQrImgFailed(false);
+        setPay(next);
+        setDeadline(Date.now() + SEPAY_WAIT_MS);
+        setNow(Date.now());
+        setPhase('waiting');
+        return;
+      }
+      setPhase('error');
+      setMsg(d?.message || res?.message || t('overdue.failed'));
+    } catch {
+      setPhase('error');
+      setMsg(t('common.netError'));
+    }
+  };
+
+  // Vào màn là tạo mã VietQR ngay, đúng một lần (StrictMode chạy effect hai lần).
+  const startedRef = useRef(false);
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    start();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let alive = true;
+    api.getPublicSettings('payment')
+      .then(res => { if (alive) setSimEnabled(res?.data?.['app.payment.simulation-enabled'] === true); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  // Hỏi tuần tự: phí đã được trả ⇒ mở ô; đơn vướng việc khác (ô chờ KTV…) ⇒ dừng và báo; hết giờ chờ vẫn hỏi thưa
+  // hơn để bắt chuyển khoản tới muộn.
+  useEffect(() => {
+    if (!pay || (phase !== 'waiting' && phase !== 'expired')) return undefined;
+    const every = phase === 'waiting' ? SEPAY_POLL_MS : SEPAY_EXPIRED_POLL_MS;
+    let alive = true;
+    let timer = null;
+    const tick = async () => {
+      let res = null;
+      try { res = await api.overdueFeeStatus(lockerId, accessCode); } catch { /* hỏi lại lượt sau */ }
+      if (!alive) return;
+      const d = res?.data;
+      if (res?.success && d?.accepted && d.paid) { finish(); return; }
+      if (res?.success && d?.accepted && d.reasonCode && d.reasonCode !== 'OVERTIME_FEE_UNPAID') {
+        setPhase('stopped'); setMsg(d.message || t('staff.invalidOrExpired'));
+        return;
+      }
+      if (phase === 'waiting' && Date.now() >= deadline) { setPhase('expired'); return; }
+      timer = setTimeout(tick, every);
+    };
+    timer = setTimeout(tick, every);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [pay, phase, deadline, lockerId, accessCode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!pay || phase !== 'waiting') return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [pay, phase]);
+
+  const simulate = async () => {
+    if (simulating) return;
+    setSimulating(true); setMsg('');
+    try {
+      const res = await api.overdueFeeSimulate(lockerId, accessCode);
+      if (!(res?.success && res.data?.accepted)) setMsg(res?.data?.message || payErrorText(res, t('pay.simFail')));
+    } catch { setMsg(t('common.netError')); }
+    setSimulating(false);
+  };
+
+  const recheck = () => {
+    setMsg('');
+    setDeadline(Date.now() + SEPAY_RECHECK_MS);
+    setNow(Date.now());
+    setPhase('waiting');
+  };
+
+  if (!pay) {
+    return (
+      <div className="screen">
+        <Header onBack={onBack} title={t('overdue.title')} />
+        <div style={{ maxWidth: 450, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {phase === 'loading' && (
+            <p className="polling-status" style={{ justifyContent: 'center', fontSize: 14 }}>
+              <Loader2 size={16} style={{ animation: 'spin 0.6s linear infinite' }} />{t('overdue.preparing')}
+            </p>
+          )}
+          {phase === 'paid' && <Msg type="success" text={t('overdue.paidOpening')} />}
+          {msg && <Msg type="error" text={msg} />}
+          {phase === 'error' && <Btn onClick={start}><RefreshCw size={18} /> {t('overdue.retry')}</Btn>}
+          <Btn variant="secondary" onClick={onBack}><ArrowLeft size={18} /> {t('overdue.back')}</Btn>
+        </div>
+      </div>
+    );
+  }
+
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  const showImage = Boolean(pay.qrImage) && !qrImgFailed;
+  const qrValue = showImage ? '' : (pay.qrText || pay.payLink);
+  const viaLink = !showImage && !pay.qrText && Boolean(pay.payLink);
+
+  return (
+    <div className="screen">
+      <Header onBack={onBack} title={t('overdue.title')} />
+      <div className="vietqr-pay">
+        <div className={`vietqr-code ${showImage || qrValue ? '' : 'idle'}`}>
+          {showImage ? (
+            <img src={pay.qrImage} alt={t('pay.qrAlt')} onError={() => setQrImgFailed(true)} />
+          ) : qrValue ? (
+            <QRCodeSVG value={qrValue} size={220} level="M" marginSize={2} />
+          ) : (
+            <><QrCode size={48} /><span>{t('pay.qrLoadFail')}</span></>
+          )}
+        </div>
+
+        <div className="vietqr-info">
+          <p className="vietqr-note" style={{ marginTop: 0 }}>{t('overdue.intro')}</p>
+          <h3>{viaLink ? t('pay.scanLink') : t('pay.scanBank')}</h3>
+          {pay.orderCode && (
+            <div className="vietqr-field">
+              <span>{t('overdue.orderCode')}</span>
+              <code>{pay.orderCode}</code>
+            </div>
+          )}
+          {pay.overtimeFee > 0 && pay.overtimeFee !== pay.amount && (
+            <div className="vietqr-field">
+              <span>{t('overdue.fee')}</span>
+              <strong>{fmt(pay.overtimeFee)}</strong>
+            </div>
+          )}
+          <div className="vietqr-field">
+            <span>{t('pay.amount')}</span>
+            <strong>{fmt(pay.amount)}</strong>
+          </div>
+          {pay.referenceId && (
+            <div className="vietqr-field">
+              <span>{t('pay.reference')}</span>
+              <code>{pay.referenceId}</code>
+            </div>
+          )}
+          <p className="vietqr-note">{t('overdue.note')}</p>
+
+          {phase === 'waiting' && (
+            <>
+              <div className={`qr-login-timer ${left <= 60 ? 'warn' : ''}`}>
+                <Clock size={16} /> {t('pay.timeLeft', { time: <strong>{mmss}</strong> })}
+              </div>
+              <p className="polling-status"><Loader2 size={14} style={{ animation: 'spin 0.6s linear infinite' }} />{t('pay.waiting')}</p>
+            </>
+          )}
+          {phase === 'paid' && (
+            <p className="polling-status"><Loader2 size={14} style={{ animation: 'spin 0.6s linear infinite' }} />{t('overdue.paidOpening')}</p>
+          )}
+          {phase === 'expired' && <Msg type="error" text={t('pay.expired')} />}
+          {msg && <Msg type="error" text={msg} />}
+
+          {simEnabled && phase === 'waiting' && (
+            <div className="vietqr-simulate">
+              <Btn variant="outline" onClick={simulate} loading={simulating}>
+                <FlaskConical size={18} /> {t('pay.simulate')}
+              </Btn>
+            </div>
+          )}
+
+          <div className="vietqr-actions">
+            {phase === 'expired' && <Btn onClick={recheck}><RefreshCw size={18} /> {t('pay.recheck')}</Btn>}
+            <Btn variant="secondary" onClick={onBack} disabled={phase === 'paid'}><ArrowLeft size={18} /> {t('overdue.back')}</Btn>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWaitSec, finishSession }) {
   const { t } = useT();
   const [code, setCode] = useState('');
@@ -2703,6 +2928,9 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
   // Mã chưa được kiểm tra (hệ thống bận / mất mạng), không phải mã sai: giữ mã để khách bấm 'Thử lại'.
   const [retryable, setRetryable] = useState(false);
   const [afterOpen, setAfterOpen] = useState(null);
+  // F2-G19: mã đúng nhưng đơn quá hạn còn nợ phụ phí ⇒ giữ mã, hiện nút trả phí ngay tại kiosk.
+  const [overdueCode, setOverdueCode] = useState('');
+  const [payingOverdue, setPayingOverdue] = useState(false);
 
   // The backend answers with boxId; the kiosk knows the layout, so show the
   // human-friendly box number when it can.
@@ -2723,7 +2951,7 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
     if (submittingRef.current) return;
     submittingRef.current = true;
 
-    setLoading(true); setMsg(''); setRetryable(false);
+    setLoading(true); setMsg(''); setRetryable(false); setOverdueCode('');
     try {
       console.log('%c[CODE] Unlocking with access code:', 'color:#fbbf24', accessCode);
 
@@ -2748,6 +2976,10 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
       } else if (res.data?.reasonCode === 'ORDER_LOOKUP_UNAVAILABLE') {
         setRetryable(true);
         setMsg(res.data.message || t('staff.busy'));
+      } else if (res.data?.reasonCode === 'OVERTIME_FEE_UNPAID') {
+        // Mã đúng: giữ lại để trả phí rồi mở ô bằng chính mã này.
+        setOverdueCode(accessCode);
+        setMsg(res.data.message || t('staff.invalidOrExpired'));
       } else {
         setMsg(res.data?.message || res.message || t('staff.invalidOrExpired'));
         setTimeout(() => setCode(''), 2000);
@@ -2760,6 +2992,16 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
     submittingRef.current = false;
     setLoading(false);
   };
+
+  if (payingOverdue && overdueCode) {
+    return (
+      <OverduePayPanel
+        lockerId={activeLockerId}
+        accessCode={overdueCode}
+        onPaid={() => { setPayingOverdue(false); setOverdueCode(''); setMsg(''); submitCode(overdueCode); }}
+        onBack={() => setPayingOverdue(false)} />
+    );
+  }
 
   if (afterOpen) {
     return (
@@ -2800,6 +3042,7 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
             setCode(value);
             setMsg('');
             setRetryable(false);
+            setOverdueCode('');
             // Gõ đủ mã OTP/PIN 6 số là tự mở, không cần bấm "Mở khóa". Mã QR 'LLQR…' của máy quét
             // không phải số nên vẫn đợi Enter như cũ.
             if (/^\d{6}$/.test(value.trim())) submitCode(value);
@@ -2828,6 +3071,11 @@ function StaffScreen({ goHome, showSuccess, lockerInfo, activeLockerId, doorWait
             : <><Unlock size={18} /> {t('staff.unlock')}</>}
         </Btn>
         {msg && <Msg type={retryable ? 'info' : 'error'} text={msg} />}
+        {overdueCode && (
+          <div style={{ marginTop: 12 }}>
+            <Btn onClick={() => setPayingOverdue(true)}><CreditCard size={18} /> {t('overdue.payHere')}</Btn>
+          </div>
+        )}
       </div>
     </div>
   );

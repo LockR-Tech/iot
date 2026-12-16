@@ -342,6 +342,19 @@ export default {
   'staff.invalidOrExpired': 'Invalid or expired code',
   'staff.netFail': 'Cannot reach the server, so your code was not checked. Please try again.',
 
+  // ─── Pay the overdue fee at the kiosk (F2-G19) ───
+  'overdue.payHere': 'Pay the overdue fee here',
+  'overdue.title': 'Pay the overdue fee',
+  'overdue.preparing': 'Working out the overdue fee...',
+  'overdue.intro': 'The pickup deadline has passed. Scan the VietQR code to pay the overdue surcharge; the box opens as soon as the payment arrives.',
+  'overdue.fee': 'Overdue fee',
+  'overdue.orderCode': 'Order code',
+  'overdue.note': 'Keep this screen open until the box opens. If you leave after paying, your pickup code still opens the box.',
+  'overdue.paidOpening': 'Overdue fee received. Opening the box...',
+  'overdue.failed': 'Could not create the payment code. Please try again.',
+  'overdue.retry': 'Try again',
+  'overdue.back': 'Back to code entry',
+
   // ─── Done screen ───
   'success.home': 'Back to home',
   'success.countdown': 'Closing automatically in {n} seconds',
