@@ -82,6 +82,20 @@ def loc_ds_tu(ds) -> list[dict]:
     return out
 
 
+def dien_huong_dan(text: str, tu: str = "", moc: int = 120, ktv: str = "", ma_sai: str = "") -> str:
+    """Điền chữ trong ngoặc nhọn của hướng dẫn khi chưa có ô cụ thể: {o} = "N" (số ô kiosk báo mở)."""
+    thay = {
+        "{tu}": tu or "đang chọn",
+        "{o}": "N",
+        "{moc}": dinh_dang_giay(moc),
+        "{ktv}": "KTV phụ trách tủ" + (f" ({ktv})" if ktv else ""),
+        "{ma_sai}": ma_sai or "000000",
+    }
+    for k, v in thay.items():
+        text = text.replace(k, v)
+    return text
+
+
 def mo_ta_cua(kb: KichBan) -> str:
     viec = kb.viec_giu or "mở ô"
     if kb.cua == "giu":
@@ -209,6 +223,11 @@ class PhienThu:
         self.dang_doi_tu = False
         self._kiem_gan_lan = 0
         self._o_tu: dict[int, str] = {}    # số ô → trạng thái ô trên máy chủ, đọc mỗi 2 giây khi có lượt (chọn lần mở cần giữ)
+        # Chế độ chỉ hướng dẫn: mốc "Báo cửa ô quên đóng sau", mã sai mẫu, trạng thái các ô (đọc khi có người xem bảng thử).
+        self.moc: int | None = None
+        self.ma_sai = "".join(random.choice("0123456789") for _ in range(6))
+        self.o_xem: dict = {"tu": None, "luc": 0.0, "o": []}
+        self._dang_doc_o = False
         loi = kiem_hop_le()
         if loi:
             self.ghi("Khai báo tình huống lỗi: " + "; ".join(loi), "loi")
@@ -763,12 +782,15 @@ class PhienThu:
         out = {
             "cau_hinh": cfg, "mqtt": self.cua.ket_noi, "nhat_ky": nhat_ky, "kiosk_url": None,
             "o_ket": list(self.o_ket), "luot": None, "bay_gio": time.time(), "tu": list(self.ds_tu),
-            "kich_ban": self._kb_tat_ca(), "ly_do_ban": self.ly_do_ban,
+            "kich_ban": self._kb_tat_ca(self._dien_chung), "ly_do_ban": self.ly_do_ban,
             "dang_doi_tu": self.dang_doi_tu,
         }
         locker_id = cfg["locker_id"]
         ma = self._ma_tu.get(locker_id) if isinstance(locker_id, int) else None
         if isinstance(locker_id, int) and not la_tu_that(locker_id, ma):
+            self._hen_doc_o(locker_id)
+            if self.o_xem["tu"] == locker_id:
+                out["o_tu"] = {"luc": self.o_xem["luc"], "o": list(self.o_xem["o"])}
             if ma:
                 out["kiosk_url"] = f"{self.kiosk_goc}?lockerId={locker_id}&lockerCode={quote(ma)}"
             else:
@@ -779,7 +801,8 @@ class PhienThu:
             "gan": self.tu_ao_gan, "noi": bool(self.cua.hb_minh_luc) and self.cua.tu_ao_chay,
             "cua_mo": self.cua.cua_dang_mo(), "so_o": self.cua.phan_cung.get("so_o") or 0,
             "hen_giu": self.cua.co_hen() is not None, "giu": self.cua.thong_tin_giu(),
-            "tu_dong_sau": TU_DONG_SAU_GIAY,
+            "tu_dong_sau": self.cua.phan_cung.get("tu_dong_sau"),
+            "mo_tu_luc": {str(k): v for k, v in self.cua.mo_tu_luc().items()},
             "log": str(tu_ao.file_log()) if tu_ao.locker_id is not None and not self.tram else "",
         }
         if luot is None:
@@ -806,14 +829,49 @@ class PhienThu:
         }
         return out
 
-    @staticmethod
-    def _kb_tat_ca() -> list[dict]:
-        return [PhienThu._kb_json(k) for k in KICH_BAN]
+    # ------------------------------------------------------------------ chế độ chỉ hướng dẫn
+    def _dien_chung(self, text: str) -> str:
+        locker_id = self.cfg.get("locker_id")
+        tu = (self._tu(locker_id) or {}) if locker_id is not None else {}
+        ma = (self._ma_tu.get(locker_id) or tu.get("code") or str(locker_id)) if locker_id is not None else ""
+        return dien_huong_dan(text, tu=ma, moc=self.moc or 120, ktv=tu.get("ktv_ten") or "", ma_sai=self.ma_sai)
+
+    def _hen_doc_o(self, locker_id: int):
+        """Có người xem bảng thử: đọc trạng thái các ô (mỗi 3 giây) và mốc quên đóng (một lần) ở luồng nền."""
+        with self._lock:
+            if self._dang_doc_o or (self.o_xem["tu"] == locker_id and time.time() - self.o_xem["luc"] < 3):
+                return
+            self._dang_doc_o = True
+        threading.Thread(target=self._doc_o_xem, args=(locker_id,), daemon=True, name="doc-o").start()
+
+    def _doc_o_xem(self, locker_id: int):
+        try:
+            if self.moc is None:
+                self.moc = self._doc_moc()
+            so_do = self.api.so_do_tu(locker_id) or {}
+            o = sorted(({"so_o": c.get("boxNumber"), "trang_thai": c.get("status") or "",
+                         "ten": TEN_O.get(c.get("status"), c.get("status") or "—"),
+                         "loai": c.get("cellType") or ""}
+                        for c in so_do.get("cells") or [] if c.get("boxNumber")), key=lambda x: x["so_o"])
+            with self._lock:
+                self.o_xem = {"tu": locker_id, "luc": time.time(), "o": o}
+        except (ApiError, ValueError, TypeError):
+            with self._lock:
+                self.o_xem = {"tu": locker_id, "luc": time.time(), "o": self.o_xem["o"] if self.o_xem["tu"] == locker_id else []}
+        finally:
+            self._dang_doc_o = False
 
     @staticmethod
-    def _kb_json(k: KichBan) -> dict:
+    def _kb_tat_ca(dien=None) -> list[dict]:
+        return [PhienThu._kb_json(k, dien) for k in KICH_BAN]
+
+    @staticmethod
+    def _kb_json(k: KichBan, dien=None) -> dict:
+        d = dien or dien_huong_dan
         return {"id": k.id, "nhom": k.nhom, "ten": k.ten, "tom_tat": k.tom_tat, "thoi_gian": k.thoi_gian,
-                "nhan": k.nhan, "cua": k.cua, "co_chuan_bi": bool(k.chuan_bi), "so_kiem": len(k.mong_doi)}
+                "nhan": k.nhan, "cua": k.cua, "co_chuan_bi": bool(k.chuan_bi), "so_kiem": len(k.mong_doi),
+                "chuan_bi": [d(b) for b in k.chuan_bi], "buoc": [d(b) for b in k.buoc],
+                "mong_doi": [{"ten": d(m.ten), "goi_y": d(m.goi_y), "xem_o": m.tu_dong} for m in k.mong_doi]}
 
     def tat(self):
         luot = self.luot

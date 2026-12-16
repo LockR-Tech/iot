@@ -27,7 +27,8 @@ import paho.mqtt.client as mqtt
 # Tủ THẬT (có phần cứng, khách thật). Công cụ không bao giờ đụng tới. Lắp thêm tủ thật ⇒ thêm vào đây.
 TU_THAT = {7: "CAB-TU01"}
 GIU_TOI_DA_GIAY = 15 * 60
-TU_DONG_SAU_GIAY = 6       # "khách đóng cửa ngay": cửa tự đóng chừng này giây sau khi mở
+TU_DONG_SAU_GIAY = 6       # số giây tự đóng của tình huống "đóng ngay" (API chạy tình huống cũ). Mặc định cửa KHÔNG tự
+                           # đóng: người thử bấm "Đóng cửa ô #N" trên bảng thử.
 CHO_CO_MAT_GIAY = 2.0      # chờ tin "có mặt" giữ lại trên broker khi chọn tủ
 TOPIC_CO_MAT = "lockr-kiosk-thu/tu-ao/{id}"
 TAT_CON_TINH_GIAY = 600    # tin "tủ ảo đã tắt" cũ hơn thế thì tủ "Hoạt động" chắc chắn do bộ điều khiển khác
@@ -173,7 +174,7 @@ class CuaO:
         self._cm_client = None                # kết nối báo "có mặt" (di chúc = "đã tắt") khi máy này chạy tủ ảo
         self._hb_la: dict[str, float] = {}    # heartbeat lạ của tủ đang chạy tủ ảo: mac → lúc đã báo
         self.hb_minh_luc = 0.0                # lần cuối thấy heartbeat của chính tủ ảo (bộ điều khiển đã nối)
-        self.phan_cung: dict = {"mo": [], "giu": [], "tu_dong_sau": TU_DONG_SAU_GIAY, "so_o": 0}
+        self.phan_cung: dict = {"mo": [], "giu": [], "tu_dong_sau": None, "so_o": 0}
         self.tu_ao = BoDieuKhienAo(ghi_log, self._khi_phan_cung)
         self.ma_may = ma_may()
         self._xem = None
@@ -282,7 +283,7 @@ class CuaO:
             self.tu_ao.tat()
         self._xoa_co_mat()
         with self._lock:
-            self.phan_cung = {"mo": [], "giu": [], "tu_dong_sau": TU_DONG_SAU_GIAY, "so_o": 0}
+            self.phan_cung = {"mo": [], "giu": [], "tu_dong_sau": None, "so_o": 0}
 
     def _bao_co_mat(self, locker_id: int):
         """Tin giữ lại "máy này đang chạy tủ ảo của tủ X". Tắt (kể cả tắt ngang, nhờ di chúc) ⇒ tin "đã tắt"."""
@@ -523,6 +524,16 @@ class CuaO:
         """Số ô (1…) đang mở theo phần cứng giả."""
         with self._lock:
             return [s + 1 for s in self.phan_cung.get("mo") or []]
+
+    def mo_tu_luc(self) -> dict[int, float]:
+        """Số ô (1…) đang mở → lúc mở (tin "mở" gần nhất), cho đồng hồ "mở được bao lâu" trên bảng thử."""
+        with self._lock:
+            mo = set(self.phan_cung.get("mo") or [])
+            luc: dict[int, float] = {}
+            for ev in self._su_kien:
+                if ev["slot"] in mo and ev["hw"] == "OPEN":
+                    luc[ev["slot"] + 1] = ev["luc"]
+            return luc
 
     def su_kien(self, slot: int, sau: float) -> list[dict]:
         """Các tin cửa của ô `slot` từ mốc `sau`, cũ trước mới sau: [{hw, luc, nguon}]."""

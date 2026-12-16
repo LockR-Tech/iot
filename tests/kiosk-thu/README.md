@@ -4,47 +4,43 @@ Thử kiosk Lock.R không cần Pi hay tủ thật: mở **https://api.locker-dr
 
 **Bảng thử chỉ là phần cứng của tủ.** Mỗi tủ ảo chạy **đúng bộ điều khiển của Pi** (`main.py`); chỉ khoá và cảm biến cửa là giả (xem [Tủ ảo](#tủ-ảo)). Trạm thử trên VM chạy sẵn mọi tủ ảo, ngày đêm; bảng thử và kiosk ảo nằm chung một trang. Bảng thử không đăng nhập, không tạo đơn, không lưu mật khẩu: bạn đặt đơn trên app bằng **tài khoản đang có trên production**, gõ mã trên kiosk ảo như khách. Đơn, mã, thông báo, phiếu sự cố, email đi qua production như tủ thật và tới đúng người.
 
-Việc của bảng thử: đóng cửa ô ngay hoặc giữ cửa mở (khách quên đóng) đúng tình huống, rồi chấm những gì nhìn được từ tủ (cửa, trạng thái ô). Phần còn lại (đơn, phiếu, thông báo) bạn xem trên app / web và bấm Đúng / Sai.
+Bảng thử **chỉ hướng dẫn**: bấm một tình huống thì cột phải hiện hướng dẫn của tình huống đó (chuẩn bị, các bước, kết quả cần thấy). Bảng thử không chạy, không giữ hay đóng cửa, không chấm gì. **Cửa ô không tự đóng**: ô mở trên kiosk / app mở tới khi bạn bấm **Đóng cửa ô #N** ở thẻ **Cửa ô**, nên đóng ngay, để quên hay quay lại đóng là do bạn. Bạn tự làm từ đầu tới cuối và tự đối chiếu kết quả trên kiosk / app / web admin và thẻ **Trạng thái ô**.
 
 ## Chạy
 
 Mở **https://api.locker-drone.tech/thu-kiosk/** (hoặc bấm đúp `Chay-thu-kiosk.cmd` / chạy `./tests/kiosk-thu/chay-thu-kiosk.sh` — chỉ mở link này). Link công khai, không mật khẩu. Trang nhớ tủ bạn chọn (`?tu=<id>` trên địa chỉ, gửi link đó cho người khác là mở đúng tủ).
 
-**Nhiều người cùng thử:** mỗi người chọn một tủ. Hai người chọn cùng tủ thì thấy chung một lượt; lượt do người khác bắt đầu có dòng 👥 báo, và chạy tình huống mới sẽ hỏi trước vì nó dừng lượt của người kia.
+**Nhiều người cùng thử:** mỗi người chọn một tủ. Hai người chọn cùng tủ thì thấy chung cửa ô (ai cũng đóng được); tình huống đang xem là riêng từng trình duyệt.
 
 **Chạy trên chính máy mình** (sửa công cụ, hoặc khi trạm thử chưa cài): `Chay-thu-kiosk.cmd cuc-bo`, `./tests/kiosk-thu/chay-thu-kiosk.sh cuc-bo` hoặc `uv run python tests/kiosk-thu/bang_dieu_khien.py` trong thư mục `iot`. Cần **Node.js** LTS (kiosk, cổng 3002) và **uv** hoặc **Python 3.10+**; trình duyệt tự mở `http://127.0.0.1:3010`. Một tủ ảo chạy trên máy bạn; tủ nào trạm thử đang chạy thì báo **Tủ đang bận** (không chạy bộ điều khiển thứ hai). Tắt: đóng cửa sổ hoặc `Ctrl+C`.
 
 ## Thử một tình huống
 
 1. **Chọn tủ** ở ô **Tủ** trên thanh đầu. Chờ chip **Tủ ảo Hoạt động** (vài giây). Bảng thử nhớ tủ cho lần sau.
-2. **Chọn tình huống** ở cột trái.
-3. **Chuẩn bị** (nếu tình huống có): làm trên app và kiosk như cột phải ghi, ví dụ gửi một đơn vào tủ để có đơn lấy hàng. Lúc này cửa ô tự đóng như thường.
-4. Bấm **▶ Bắt đầu**. Tình huống không có phần chuẩn bị thì bắt đầu ngay khi chọn.
-5. Làm theo **Các bước**.
-   - Tình huống **đóng cửa ngay**: ô đầu tiên mở trên kiosk sau khi bắt đầu là ô của tình huống, cửa tự đóng sau khoảng 6 giây.
-   - Tình huống **quên đóng cửa**: bảng thử chỉ giữ cửa của đúng loại lần mở trong tình huống, nhận ra theo trạng thái ô trên máy chủ trước lúc mở: lấy hàng / mở lại ô thuê = ô **Đang dùng**, bỏ hàng = ô **Đã giữ chỗ**. Cửa được giữ mở tới khi bạn bấm **Đóng cửa**, hoặc giữ một lúc rồi tự đóng, tuỳ tình huống. Mở ô vì việc khác (VD bỏ hàng lúc chuẩn bị) thì cửa tự đóng như khách bình thường.
-   - Quên bấm **Bắt đầu** mà đã làm lần mở đó: tình huống tự bắt đầu.
-   - Đóng cửa xong mà làm lại lần mở đó (đơn khác, ô khác cũng được): bảng thử lại giữ cửa, tính là **vòng mới**, chấm lại từ đầu trên ô mới.
-6. Xem **Kết quả mong đợi**:
-   - mục **TỰ KIỂM**: bảng thử tự chấm theo cửa ô và trạng thái ô (✓ đạt, ✕ sai);
-   - mục **TỰ XEM**: bạn xem trên kiosk / app / web admin rồi bấm **Đúng** hoặc **Sai**. Gợi ý dưới từng mục ghi xem ở đâu.
+2. **Bấm một tình huống** ở cột trái: cột phải hiện hướng dẫn của nó. Trình duyệt nhớ tình huống đang xem; bấm **✕ Đóng hướng dẫn** để bỏ.
+3. Làm **Chuẩn bị** (nếu có) rồi **Các bước** trên app và kiosk. Trong hướng dẫn, **N** là số ô kiosk báo mở; tên tủ, KTV phụ trách và mốc "Báo cửa ô quên đóng sau" đã điền sẵn theo tủ đang chọn.
+4. **Cửa ô** do bạn đóng: thẻ **Cửa ô** liệt kê mọi ô đang mở, mỗi ô có đồng hồ **mở được** (đếm từ lúc mở, để canh mốc quên đóng) và nút **Đóng cửa ô #N**.
+   - đóng cửa ngay: bấm Đóng cửa ngay sau khi ô mở;
+   - quên đóng: không bấm, chờ qua mốc rồi mới bấm (= KTV tới đóng);
+   - quên rồi quay lại đóng: để mở một lúc (VD 45 giây) rồi bấm, trước mốc.
+5. Đối chiếu **Kết quả cần thấy**. Mục ghi **Xem trạng thái ô** đọc ở thẻ **Trạng thái ô trên hệ thống** (dưới thẻ Cửa ô, cập nhật 3 giây một lần); mục khác xem trên kiosk / app / web admin như gợi ý dưới mục.
 
 Thanh toán: màn VietQR trong app có nút **Giả lập thanh toán (test)** khi admin bật giả lập thanh toán.
 
-Không chọn tình huống vẫn dùng được như tủ thật: ô mở thì cửa tự đóng sau khoảng 6 giây. Muốn ô mở tiếp theo bị "quên đóng", bấm **Giữ mở lần mở tới** ở thẻ **Cửa ô**.
+Không chọn tình huống cũng dùng như tủ thật được: ô mở thì đứng mở tới khi bạn bấm **Đóng cửa ô #N**.
 
 ## Các tình huống
 
-| Nhóm | Tình huống | Chuẩn bị (trên app / kiosk) | Cửa ô | Phải thấy |
+| Nhóm | Tình huống | Chuẩn bị (trên app / kiosk) | Bạn làm với cửa ô | Phải thấy |
 |---|---|---|---|---|
-| Lấy hàng | Lấy hàng rồi đóng cửa ngay | Gửi một đơn vào tủ; người nhận có mã lấy hàng | Tự đóng sau ~6 giây | Đơn **Hoàn tất** ngay khi ô mở. Ô **Trống**. Không có phiếu. Gõ lại mã cũ thì bị từ chối. |
-| Lấy hàng | Lấy hàng rồi **quên đóng cửa** | như trên | Giữ **mở** tới khi bạn bấm *Đóng cửa* | Kiosk nhắc đóng cửa và kêu bíp. Qua mốc thì có phiếu "Cửa ô #N quên đóng" giao KTV tủ; KTV và admin được báo; ô **Chờ KTV kiểm tra**. KTV không hoàn tất được khi cửa còn mở. Đóng cửa rồi KTV hoàn tất (không cần ảnh) thì ô **Trống**. |
-| Lấy hàng | Quên đóng rồi quay lại đóng trước mốc | như trên | Mở 45 giây rồi tự đóng | Kiosk nhắc, rồi báo đã đóng. Qua mốc vẫn **không** có phiếu. |
-| Gửi hàng | Bỏ hàng rồi đóng cửa ngay | — (đặt đơn là bước 1) | Tự đóng | Đơn **Đang trong tủ**, ô **Đang dùng**, người nhận có mã lấy hàng. |
-| Gửi hàng | Bỏ hàng rồi **quên đóng cửa** | — | Giữ mở | Có phiếu cho KTV, **người gửi** được nhắc. Ô vẫn **Đang dùng** nên người nhận vẫn lấy được. Lấy xong thì ô **Chờ KTV kiểm tra**; KTV hoàn tất thì ô **Trống**. |
-| Thuê ô | Cất đồ lần đầu rồi đóng cửa | — | Tự đóng | Lượt thuê bắt đầu, ô **Đang dùng**. |
-| Thuê ô | Mở lại lấy đồ rồi **quên đóng cửa** | Thuê một ô và cất đồ | Giữ mở | Mở lại **không** kết thúc thuê. Có phiếu cho KTV, **người thuê** được nhắc, ô vẫn **Đang dùng**. |
-| Thuê ô | Kết thúc thuê tại kiosk | Thuê một ô và cất đồ | Tự đóng | Kiosk hỏi lại trước khi kết thúc. Đơn **Hoàn tất**, ô **Trống**. |
+| Lấy hàng | Lấy hàng rồi đóng cửa ngay | Gửi một đơn vào tủ; người nhận có mã lấy hàng | Bấm *Đóng cửa* ngay | Đơn **Hoàn tất** ngay khi ô mở. Ô **Trống**. Không có phiếu. Gõ lại mã cũ thì bị từ chối. |
+| Lấy hàng | Lấy hàng rồi **quên đóng cửa** | như trên | **Không** bấm *Đóng cửa*; qua mốc mới bấm | Kiosk nhắc đóng cửa và kêu bíp. Qua mốc thì có phiếu "Cửa ô #N quên đóng" giao KTV tủ; KTV và admin được báo; ô **Chờ KTV kiểm tra**. KTV không hoàn tất được khi cửa còn mở. Đóng cửa rồi KTV hoàn tất (không cần ảnh) thì ô **Trống**. |
+| Lấy hàng | Quên đóng rồi quay lại đóng trước mốc | như trên | Để mở ~45 giây rồi bấm *Đóng cửa* (trước mốc) | Kiosk nhắc, rồi báo đã đóng. Qua mốc vẫn **không** có phiếu. |
+| Gửi hàng | Bỏ hàng rồi đóng cửa ngay | — (đặt đơn là bước 1) | Bấm *Đóng cửa* ngay | Đơn **Đang trong tủ**, ô **Đang dùng**, người nhận có mã lấy hàng. |
+| Gửi hàng | Bỏ hàng rồi **quên đóng cửa** | — | Không bấm; qua mốc mới bấm | Có phiếu cho KTV, **người gửi** được nhắc. Ô vẫn **Đang dùng** nên người nhận vẫn lấy được. Lấy xong thì ô **Chờ KTV kiểm tra**; KTV hoàn tất thì ô **Trống**. |
+| Thuê ô | Cất đồ lần đầu rồi đóng cửa | — | Bấm *Đóng cửa* ngay | Lượt thuê bắt đầu, ô **Đang dùng**. |
+| Thuê ô | Mở lại lấy đồ rồi **quên đóng cửa** | Thuê một ô và cất đồ | Không bấm; qua mốc mới bấm | Mở lại **không** kết thúc thuê. Có phiếu cho KTV, **người thuê** được nhắc, ô vẫn **Đang dùng**. |
+| Thuê ô | Kết thúc thuê tại kiosk | Thuê một ô và cất đồ | Bấm *Đóng cửa* ngay | Kiosk hỏi lại trước khi kết thúc. Đơn **Hoàn tất**, ô **Trống**. |
 | Mã mở tủ | Nhập mã sai | — | — | Kiosk báo "Mã không hợp lệ hoặc đã hết hạn", không ô nào mở. Chỉ thử 1–2 lần: sai 5 lần liền thì kiosk tạm khoá nhập mã. |
 
 Người gửi và người nhận phải là **hai tài khoản khác nhau** (không tự gửi cho mình). Phiếu "Cửa ô quên đóng" tới **KTV phụ trách tủ** (tên hiện trong các bước) và mọi admin; xem ở app của KTV đó hoặc **web admin › Bảo trì & sự cố tủ**.
@@ -86,9 +82,8 @@ Mỗi tủ ảo là **bộ điều khiển của tủ đó** (trên trạm thử
 - **Dải vàng "Tủ ảo chạy rồi nhưng tủ vẫn Mất kết nối".** MAC ảo của tủ chưa được gán: nhờ admin gán một lần (xem [Tủ ảo](#tủ-ảo)). Trong lúc chờ, chọn tủ khác.
 - **Chip "Tủ đang bận".** Người khác đang thử tủ này, hoặc tủ có bộ điều khiển khác đang chạy. Chọn tủ khác, hoặc chờ (tối đa ~2 phút sau khi máy kia tắt, kể cả tắt ngang).
 - **"Bộ điều khiển tủ ảo dừng bất ngờ".** Trạm thử tự bật lại trong ≤ 1 phút (khi tủ không có lượt đang chạy), hoặc bấm **Bật lại tủ ảo**. Chạy cục bộ: xem `~/.lockr-kiosk-thu/tu-ao/tu-<id>/bo-dieu-khien.log`; thiếu thư viện thì chạy `uv sync` trong thư mục `iot`.
-- **Bấm Bắt đầu rồi nhưng ô của tình huống là ô khác** (tình huống đóng cửa ngay). Bảng thử lấy ô mở **đầu tiên** sau khi bấm Bắt đầu. Làm xong phần chuẩn bị (cửa đã đóng) rồi mới bấm, hoặc bấm **↻ Làm lại từ đầu**.
-- **Ô quên đóng mà kiosk / thẻ ô báo "Đã đóng cửa".** Bảng thử báo "Máy chủ ghi cửa ô #N ĐÓNG trong khi tủ ảo vẫn giữ MỞ" khi cửa giữ mở hơn 15 giây mà máy chủ vẫn ghi đóng: có nguồn khác (VD một máy chạy bộ giả lập tủ) gửi tin cửa cho tủ này. Máy chủ chỉ nhận tin cửa của bộ điều khiển đã gán vào tủ, nên thường do tủ chưa gán MAC ảo hoặc máy chủ chưa cập nhật. Tắt nguồn đó rồi chạy lại tình huống.
-- **Dải vàng "Máy chủ đang ghi cửa #N là MỞ".** Thường do lần trước bảng thử bị tắt ngang khi đang giữ cửa. Bấm **Báo đóng ô #N**.
+- **Ô còn mở trên thẻ Cửa ô mà kiosk báo "Đã đóng cửa".** Có nguồn khác (VD một máy chạy bộ giả lập tủ) gửi tin cửa cho tủ này. Máy chủ chỉ nhận tin cửa của bộ điều khiển đã gán vào tủ, nên thường do tủ chưa gán MAC ảo hoặc máy chủ chưa cập nhật. Tắt nguồn đó rồi thử lại.
+- **Dải vàng "Máy chủ đang ghi cửa #N là MỞ".** Thường do lần trước bảng thử bị tắt ngang khi còn ô mở. Bấm **Báo đóng ô #N**.
 - **Tủ hết ô trống.** Lấy hàng ra / kết thúc thuê các đơn cũ trên app và kiosk, hoặc nhờ admin xử lý đơn kẹt, hoặc chọn tủ khác.
 - **Cổng 3002 đã có kiosk chạy sẵn** (VD từ `npm run dev`). Công cụ dùng luôn bản đó.
 - **Đổi máy chủ:** đặt `LOCKR_API` hoặc `LOCKR_MQTT`. Proxy `/api` của kiosk vẫn trỏ production theo `ui/vite.config.js`.
@@ -106,15 +101,15 @@ Container `lockr-thu-kiosk` trên VM production chạy `bang_dieu_khien.py --tra
 
 ## Thêm hoặc sửa tình huống
 
-Mọi tình huống nằm trong danh sách `KICH_BAN` ở cuối [`kich_ban.py`](kich_ban.py); thêm một `KichBan(...)` là giao diện tự hiện. Đầu file giải thích từng trường:
+Mọi tình huống nằm trong danh sách `KICH_BAN` ở cuối [`kich_ban.py`](kich_ban.py); thêm một `KichBan(...)` là giao diện tự hiện hướng dẫn của nó. Giao diện dùng:
 
-- `chuan_bi`: việc làm trước khi bấm Bắt đầu (trống ⇒ bắt đầu ngay);
-- `cua`: `tu-dong` (ô mở đầu tiên sau khi bắt đầu, tự đóng), `giu` hoặc `dong-sau`;
-- `giu_o` + `viec_giu` (bắt buộc với `giu` / `dong-sau`): trạng thái ô trước lúc mở của lần mở cần giữ (`OCCUPIED`, `RESERVED`…) và tên việc đó;
-- `buoc`: các bước, có chỗ trống `{tu}`, `{o}`, `{moc}`, `{ktv}`, `{ma_sai}`;
-- `mong_doi`: `Tu(...)` cho mục bảng thử tự chấm, `Tay(...)` cho mục người thử tự xem.
+- `ten`, `tom_tat`, `nhom`, `thoi_gian`, `nhan`: thẻ tình huống ở cột trái;
+- `chuan_bi`, `buoc`: các bước, có chỗ trống `{tu}`, `{o}` (hiện là **N**), `{moc}`, `{ktv}`, `{ma_sai}`. Cửa không tự đóng — bước nào cần đóng thì ghi rõ "bấm **Đóng cửa ô #{o}**";
+- `mong_doi`: kết quả cần thấy (`ten` + `goi_y`). `Tu(...)` hiện nhãn **Xem trạng thái ô**, `Tay(...)` không nhãn.
 
-Hàm kiểm nhận ảnh chụp trạng thái `r` (lớp `Nhin` trong [`phien_thu.py`](phien_thu.py)): cửa ô và trạng thái ô theo sơ đồ công khai của tủ. Ví dụ:
+Các trường `cua`, `giu_o`, `viec_giu` và hàm kiểm trong `Tu(...)` chỉ còn dùng cho API chạy tình huống cũ (`api/chay`, `api/bat-dau`, `api/danh-dau` — giữ cửa và tự chấm); giao diện không gọi API này nữa.
+
+Hàm kiểm (API cũ) nhận ảnh chụp trạng thái `r` (lớp `Nhin` trong [`phien_thu.py`](phien_thu.py)): cửa ô và trạng thái ô theo sơ đồ công khai của tủ. Ví dụ:
 
 ```python
 Tu("Ô #{o} về Trống", lambda r: r.da_mo and not r.cua_mo and r.o == "AVAILABLE")
@@ -134,9 +129,9 @@ uv run python -m unittest tests.test_kiosk_thu
 | `bang_dieu_khien.py` | Máy chủ: cục bộ (cổng 3010, bật kiosk Vite cổng 3002) hoặc trạm thử (`--tram`, phục vụ kiosk đã build ở `/kiosk/`); phục vụ giao diện `web/`. |
 | `tram_thu.py` | Trạm thử: mỗi tủ một phiên thử, bật lần lượt mọi tủ ảo, giữ chúng chạy (thử lại mỗi phút), tắt song song. |
 | `vm/` | `Dockerfile`, `cai-tren-vm.sh` (cài / gỡ trên VM), `dung-kiosk.mjs` (build kiosk cho `/thu-kiosk/kiosk/`). |
-| `kich_ban.py` | Danh sách tình huống: chuẩn bị, bước, kết quả mong đợi. |
-| `phien_thu.py` | Phiên thử của một tủ: chạy một lượt, buộc ô của tình huống, theo dõi cửa và trạng thái ô, chấm. |
-| `cua_o.py` | Cửa ô của một tủ: bật / tắt tủ ảo, đóng / giữ cửa theo sự kiện phần cứng giả, báo "đang có người thử" (MQTT giữ lại + di chúc; chỉ khi chạy cục bộ), theo dõi heartbeat (`XemChung`: một kết nối cho mọi tủ của trạm thử). Danh sách tủ thật `TU_THAT` nằm ở đây. |
+| `kich_ban.py` | Danh sách tình huống: chuẩn bị, bước, kết quả cần thấy (hướng dẫn hiện trên bảng thử). |
+| `phien_thu.py` | Phiên thử của một tủ: trạng thái cho giao diện (hướng dẫn đã điền theo tủ, ô đang mở + giờ mở, trạng thái các ô đọc mỗi 3 giây), thao tác cửa; API chạy tình huống cũ (lượt, giữ cửa, chấm). |
+| `cua_o.py` | Cửa ô của một tủ: bật / tắt tủ ảo (cửa mặc định không tự đóng), đóng cửa theo nút của người thử, báo "đang có người thử" (MQTT giữ lại + di chúc; chỉ khi chạy cục bộ), theo dõi heartbeat (`XemChung`: một kết nối cho mọi tủ của trạm thử). Danh sách tủ thật `TU_THAT` nằm ở đây. |
 | `tu_ao.py` | Tủ ảo: chạy `main.py` thật trong tiến trình con với phần cứng giả (`PhanCungAo`), MAC cố định (`mac_tu`), kho dữ liệu trong bộ nhớ; nói chuyện với bảng thử qua stdin / stdout (JSON từng dòng). |
 | `lockr_api.py` | Đọc API công khai Lock.R (thư viện chuẩn, chỉ GET): danh sách tủ, sơ đồ ô, cài đặt công khai. |
 | `cau_hinh.py` | Cục bộ: đọc / lưu `~/.lockr-kiosk-thu.json` (chỉ tủ đã chọn); trạm thử: `CauHinhTu` gắn cố định một tủ. |
