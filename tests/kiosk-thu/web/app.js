@@ -2,7 +2,9 @@
 // Bảng thử kiosk ảo — giao diện. Hỏi trạng thái mỗi giây (api/trang-thai), gửi thao tác bằng POST JSON.
 // Đường dẫn TƯƠNG ĐỐI: trang chạy được cả ở http://127.0.0.1:3010/ lẫn sau Nginx ở /thu-kiosk/ trên VM.
 // Trạm thử trên VM (S.tram.che_do === 'vm'): mỗi trình duyệt tự nhớ tủ đang thử (?tu= / localStorage) và gửi kèm
-// `tu` trong mọi yêu cầu; `ai` = mã ngẫu nhiên của trình duyệt, để biết lượt đang chạy có phải của mình không.
+// `tu` trong mọi yêu cầu; `ai` = mã ngẫu nhiên của trình duyệt.
+// Chế độ CHỈ HƯỚNG DẪN: bấm một tình huống chỉ hiện hướng dẫn của nó (nhớ ở localStorage), không chạy / chấm gì.
+// Cửa ô không tự đóng — người thử bấm "Đóng cửa ô #N" ở thẻ Cửa ô.
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +21,7 @@ let kioskSrc = '';
 let osk = localStorage.getItem('kiosk-thu-osk') === '1';
 let logOpen = false;
 let anBanner = false;
+let CHON = localStorage.getItem('kiosk-thu-kb') || '';   // tình huống đang xem hướng dẫn
 const nay = () => Date.now() / 1000 + lech;
 
 const MAU_NHAN = (t) => (/quên/i.test(t) ? 'tag-warn' : /đóng cửa ngay|đóng trước/i.test(t) ? 'tag-ok' : /phiếu/i.test(t) ? 'tag-violet' : /sai/i.test(t) ? 'tag-bad' : 'tag-blue');
@@ -29,11 +32,6 @@ function dongHo(giay) {
   giay = Math.max(0, Math.floor(Math.abs(giay)));
   const m = Math.floor(giay / 60), s = giay % 60;
   return (am ? '−' : '') + m + ':' + String(s).padStart(2, '0');
-}
-function thoiLuong(giay) {
-  giay = Math.round(giay || 0);
-  const m = Math.floor(giay / 60), s = giay % 60;
-  return m && s ? `${m} phút ${s} giây` : m ? `${m} phút` : `${s} giây`;
 }
 
 // Chỉ ghi lại HTML khi nội dung đổi — giữ nút bấm, chỗ cuộn, hover ổn định.
@@ -118,9 +116,8 @@ function ve() {
   veBanner();
   veDanhSach();
   veKiosk();
-  const L = S.luot;
-  veCua(L);
-  veCotPhai(L);
+  veCua();
+  veCotPhai();
   tich();
 }
 
@@ -176,18 +173,15 @@ function veBanner() {
 }
 
 function veDanhSach() {
-  const L = S.luot;
-  const dangChay = L && ['chuan-bi', 'san-sang'].includes(L.giai_doan) ? L.kb : null;
   let html = '';
   let nhom = '';
   for (const kb of S.kich_ban) {
     if (kb.nhom !== nhom) { nhom = kb.nhom; html += `<div class="group-label">${esc(nhom)}</div>`; }
     const tags = [`<span class="tag tag-time">⏱ ${esc(kb.thoi_gian)}</span>`]
       .concat(kb.nhan.map((n) => `<span class="tag ${MAU_NHAN(n)}">${esc(n)}</span>`)).join('');
-    const on = dangChay === kb.id;
-    const nhanChay = on ? (L.giai_doan === 'chuan-bi' ? '● Chờ bắt đầu' : '● Đang chạy') : '▶ Chạy';
+    const on = CHON === kb.id;
     html += `<button class="scenario ${on ? 'active' : ''}" data-kb="${esc(kb.id)}">
-      <span class="s-run">${nhanChay}</span>
+      <span class="s-run">${on ? '● Đang xem' : 'Xem hướng dẫn'}</span>
       <div class="s-title">${esc(kb.ten)}</div>
       <div class="s-sum">${esc(kb.tom_tat)}</div>
       <div class="s-meta">${tags}</div>
@@ -225,152 +219,81 @@ function veKiosk() {
 const IC_MO = '<svg viewBox="0 0 24 24" class="ic"><path d="M3 21h18M5 21V4a1 1 0 0 1 1-1h7v18M13 3l6 2v16"/><circle cx="10.5" cy="12" r="1"/></svg>';
 const IC_DONG = '<svg viewBox="0 0 24 24" class="ic"><path d="M4 21h16M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><circle cx="14.5" cy="12" r="1"/></svg>';
 
-function cuaKhac(boQua) {
-  // Cửa đang mở ngoài ô của tình huống: nút Đóng cửa cho từng ô (= khách đóng cửa).
+function veCua() {
+  // Cửa ô KHÔNG tự đóng: mọi ô đang mở hiện ở đây kèm đồng hồ "mở được" và nút Đóng cửa (= khách / KTV đóng cửa).
+  const el = $('#cuaNoiDung');
   const A = S.tu_ao || {};
-  const mo = (A.cua_mo || []).filter((o) => o !== boQua);
-  let html = '';
+  const luc = A.mo_tu_luc || {};
+  const mo = A.cua_mo || [];
+  $('#cuaTieuDe').textContent = mo.length ? `Cửa ô · ${mo.length} ô đang mở` : 'Cửa ô';
+  let html = '<div class="door"><p class="door-mode">Cửa ô <b>không tự đóng</b>: ô mở trên kiosk / app sẽ mở tới khi bạn bấm <b>Đóng cửa ô #N</b>. Đóng ngay, để quên hay quay lại đóng là do bạn.</p>';
   if (mo.length) {
-    html += `<div class="door-others"><span class="muted">${boQua ? 'Ô khác đang mở' : 'Đang mở'}:</span>
-      ${mo.map((o) => `<button class="btn btn-sm btn-danger" data-act="dong-o" data-o="${o}">${IC_DONG} Đóng cửa ô #${o}</button>`).join('')}</div>`;
+    html += `<ul class="door-list">${mo.map((o) => `<li><span class="door-pill open">${IC_MO} Ô #${o} MỞ</span>
+      <span class="door-time" data-t="tu" data-v="${luc[o] || ''}"></span><span class="muted">mở được</span>
+      <button class="btn btn-sm btn-danger" data-act="dong-o" data-o="${o}">${IC_DONG} Đóng cửa ô #${o}</button></li>`).join('')}</ul>`;
+  } else if (A.chay) {
+    html += '<p class="muted">Không ô nào đang mở.</p>';
   }
+  if (A.giu) {
+    // Chỉ còn khi ai đó dùng API chạy tình huống cũ (api/chay) — vẫn cho đóng.
+    html += `<div class="door-actions"><button class="btn btn-danger" data-act="cua" data-viec="dong">${IC_DONG} Thôi giữ cửa ô #${A.giu.so_o}</button></div>`;
+  }
+  html += '</div>';
   if (S.cau_hinh.locker_id != null && !S.dang_doi_tu && A.che_do === 'tu-ao' && !A.chay) {
     html += `<div class="door-others"><span class="muted">Bộ điều khiển tủ ảo đã dừng.</span>
       <button class="btn btn-sm btn-primary" data-act="cua" data-viec="bat-tu-ao">Bật lại tủ ảo</button></div>`;
   }
-  return html;
+  const ot = S.o_tu;
+  if (ot && ot.o && ot.o.length) {
+    const mau = { AVAILABLE: 'o-trong', RESERVED: 'o-giu', OCCUPIED: 'o-dung', PENDING_CHECK: 'o-kiem' };
+    html += `<div class="o-head"><span>Trạng thái ô trên hệ thống</span><span class="muted">cập nhật <span data-t="tu" data-v="${ot.luc}"></span> trước</span></div>
+      <div class="o-grid">${ot.o.map((x) => `<span class="o-cell ${mau[x.trang_thai] || 'o-khac'}" title="${esc(x.loai)}"><b>#${x.so_o}</b>${esc(x.ten)}</span>`).join('')}</div>`;
+  }
+  setHTML(el, html);
 }
 
-function veCua(L) {
-  const el = $('#cuaNoiDung');
-  const A = S.tu_ao || {};
-  const theoDoi = L && L.giai_doan === 'san-sang';
-  $('#cuaTieuDe').textContent = theoDoi && L.so_o ? `Cửa ô #${L.so_o}${L.vong > 1 ? ` · vòng ${L.vong}` : ''}` : 'Cửa ô';
-  if (!(theoDoi && L.so_o)) {
-    // Chưa có ô của tình huống: cho biết lần mở tới cửa sẽ thế nào, và cho bật / tắt "giữ mở" khi dùng tự do.
-    let dong;
-    if (theoDoi) {
-      dong = `<p class="door-mode">Chờ ô mở trên kiosk — <b>${esc(L.cua.mo_ta)}</b>.</p>`;
-    } else if (L && L.giai_doan === 'chuan-bi' && L.tu_bat_dau && A.hen_giu) {
-      dong = `<p class="door-mode">Đang chuẩn bị: mở ô vì việc khác thì cửa tự đóng; <b>${esc(L.cua.mo_ta)}</b> và tình huống tự bắt đầu.</p>`;
-    } else if (A.giu) {
-      dong = `<p class="door-mode">Đang <b>giữ cửa ô #${A.giu.so_o} mở</b> (khách quên đóng).</p>
-        <div class="door-actions"><button class="btn btn-danger" data-act="cua" data-viec="dong">${IC_DONG} Đóng cửa ô #${A.giu.so_o}</button></div>`;
-    } else if (A.hen_giu) {
-      dong = `<p class="door-mode">Ô mở tới sẽ được <b>GIỮ MỞ</b> tới khi bạn bấm Đóng cửa (khách quên đóng).</p>
-        <div class="door-actions"><button class="btn" data-act="cua" data-viec="huy-giu">Thôi, để cửa tự đóng</button></div>`;
-    } else {
-      dong = `<p class="door-mode">Ô mở trên kiosk hay app thì cửa <b>tự đóng sau khoảng ${A.tu_dong_sau || 6} giây</b> (khách đóng cửa ngay).</p>
-        ${A.chay ? '<div class="door-actions"><button class="btn" data-act="cua" data-viec="giu" title="Ô nào mở tiếp theo thì giữ cửa mở tới khi bạn bấm Đóng cửa">Giữ mở lần mở tới</button></div>' : ''}`;
-    }
-    setHTML(el, `<div class="door">${dong}</div>${cuaKhac(null)}`);
-    return;
-  }
-  const c = L.cua;
-  const giu = A.giu && A.giu.so_o === L.so_o ? A.giu : null;
-  const trang = c.mo ? 'open' : c.mo_luc ? 'closed' : 'idle';
-  const pill = { open: `${IC_MO} MỞ`, closed: `${IC_DONG} ĐÓNG`, idle: `${IC_DONG} Chưa mở` }[trang];
-  const gio = trang === 'open' ? `<span class="door-time" data-t="tu" data-v="${c.mo_luc}"></span><span class="muted">từ lúc mở</span>`
-    : trang === 'closed' ? `<span class="muted">đã đóng được</span> <span class="door-time" data-t="tu" data-v="${c.dong_luc || ''}"></span>`
-      : '';
-  let cheDo;
-  if (giu) {
-    cheDo = giu.dong_sau ? `Bảng thử đang <b>giữ cửa mở</b> — tự đóng sau <b data-t="con" data-v="${giu.mo_luc + giu.dong_sau}"></b>.`
-      : 'Bảng thử đang <b>giữ cửa mở</b> (khách quên đóng) tới khi bạn bấm <b>Đóng cửa</b>.';
-  } else {
-    cheDo = esc(c.sau || `Các lần mở sau: cửa tự đóng sau khoảng ${A.tu_dong_sau || 6} giây như khách bình thường.`);
-  }
-  let thanh = '';
-  if (c.mo_luc && c.mo && giu && !giu.dong_sau) {
-    const tong = c.phieu_den - c.mo_luc;
-    thanh = `<div><div class="progress"><div class="win" style="left:${(L.moc / tong) * 100}%;right:0"></div><div class="bar" data-t="thanh" data-v="${c.mo_luc}" data-tong="${tong}"></div></div>
-      <div class="progress-label"><span>Cửa mở</span><span>mốc ${esc(thoiLuong(L.moc))}</span><span>phiếu trước ~${esc(thoiLuong(tong))}</span></div></div>`;
-  }
-  const nut = giu ? `<div class="door-actions"><button class="btn btn-danger" data-act="cua" data-viec="dong">${IC_DONG} Đóng cửa ô #${L.so_o}</button></div>` : '';
-  const o = `<div class="door-box"><span class="muted">Ô #${L.so_o} trên hệ thống:</span> <b>${esc(L.ten_o)}</b>${L.o_ly_do ? ` <span class="muted">(${esc(L.o_ly_do)})</span>` : ''}</div>`;
-  setHTML(el, `<div class="door">
-    <div class="door-top"><span class="door-pill ${trang}">${pill}</span>${gio}</div>
-    <div class="door-mode">${cheDo}</div>
-    ${thanh}${o}${nut}
-  </div>${cuaKhac(L.so_o)}`);
-}
-
-const PHASE = {
-  'chuan-bi': ['phase-prep', '● Chuẩn bị'],
-  'san-sang': ['phase-ready', '● Đang thử — làm trên kiosk'],
-  'loi': ['phase-err', '✘ Chưa chạy được'],
-  'dung': ['phase-stop', '■ Đã dừng'],
-};
-
-function veCotPhai(L) {
+function veCotPhai() {
   const cot = $('#cotPhai');
-  if (!L) {
+  const kb = (S.kich_ban || []).find((x) => x.id === CHON);
+  if (!kb) {
     setHTML(cot, `<div class="card welcome">
-      <h3>Bắt đầu thử</h3>
+      <h3>Cách thử</h3>
       <div class="muted">Bảng thử chỉ là phần cứng của tủ: ${TRAM ? 'trạm thử (máy chủ)' : 'máy này'} chạy đúng phần mềm bộ điều khiển của Pi, khoá và cảm biến cửa là giả. Đơn, mã, thông báo, phiếu đi qua production như tủ thật — bạn đặt đơn trên app bằng tài khoản đang có.</div>
       <ol>
         <li>Chọn <b>tủ</b> ở thanh trên cùng (chờ chip "Tủ ảo Hoạt động").</li>
-        <li>Chọn một <b>tình huống</b> ở cột trái, làm phần <b>Chuẩn bị</b> trên app / kiosk rồi bấm <b>▶ Bắt đầu</b>.</li>
-        <li>Làm theo <b>Các bước</b>: bảng thử tự đóng hoặc giữ cửa ô đúng tình huống (đóng ngay / quên đóng).</li>
-        <li>Xem <b>Kết quả mong đợi</b>: mục TỰ KIỂM bảng thử tự chấm theo cửa và trạng thái ô; mục TỰ XEM bạn xem trên kiosk / app / web rồi bấm Đúng / Sai.</li>
+        <li>Bấm một <b>tình huống</b> ở cột trái để xem hướng dẫn: chuẩn bị, các bước, kết quả cần thấy.</li>
+        <li>Tự làm từ đầu tới cuối trên app / kiosk. Cửa ô <b>không tự đóng</b> — bấm <b>Đóng cửa ô #N</b> ở thẻ Cửa ô đúng lúc tình huống cần (đóng ngay, để quên, quay lại đóng).</li>
+        <li>Tự đối chiếu <b>Kết quả cần thấy</b> trên kiosk / app / web admin và thẻ <b>Trạng thái ô</b>.</li>
       </ol>
-      <div class="hint">Không chọn tình huống vẫn dùng được như tủ thật: cửa tự đóng sau vài giây; muốn khách "quên đóng" thì bấm <b>Giữ mở lần mở tới</b> ở thẻ Cửa ô.</div>
     </div>${logHTML()}`);
     return;
   }
-  const [cls, nhan] = PHASE[L.giai_doan] || ['phase-stop', L.giai_doan];
-  const kb = S.kich_ban.find((x) => x.id === L.kb) || {};
-  const dangChay = ['chuan-bi', 'san-sang'].includes(L.giai_doan);
+  const tu = tuDangChon();
+  const A = S.tu_ao || {};
+  const tags = [`<span class="tag tag-time">⏱ ${esc(kb.thoi_gian)}</span>`]
+    .concat(kb.nhan.map((n) => `<span class="tag ${MAU_NHAN(n)}">${esc(n)}</span>`)).join('');
   let html = `<div class="card run-head">
-    <div><span class="phase ${cls}">${nhan}</span></div>
-    <div><div class="run-title">${esc(kb.ten)}</div><div class="run-sub">${esc(kb.tom_tat)}</div></div>
-    <div class="run-actions">
-      <button class="btn btn-sm" data-act="chay" data-kb="${esc(L.kb)}">↻ Làm lại từ đầu</button>
-      ${dangChay ? '<button class="btn btn-sm" data-act="dung">■ Dừng</button>' : ''}
-    </div>
+    <div><span class="phase phase-ready">Hướng dẫn</span></div>
+    <div><div class="run-title">${esc(kb.ten)}</div><div class="run-sub">${esc(kb.tom_tat)}</div><div class="s-meta" style="margin-top:6px">${tags}</div></div>
+    <div class="run-actions"><button class="btn btn-sm" data-act="bo-chon">✕ Đóng hướng dẫn</button></div>
   </div>`;
-  if (L.giai_doan === 'loi') html += `<div class="err-box" style="margin-bottom:12px">${esc(L.loi)}</div>`;
-  if (TRAM && dangChay && L.chu && L.chu !== AI) {
-    html += '<div class="note run-note">👥 Lượt này do <b>người khác</b> bắt đầu trên cùng tủ — bạn đang xem chung. Chạy tình huống khác sẽ dừng lượt của họ; muốn thử riêng thì chọn tủ khác.</div>';
+  if (tu && !tu.nhan_don && kb.id !== 'ma-sai') {
+    html += `<div class="note run-note">ℹ Tủ ${esc(tu.code || tu.id)} ${esc(tu.ly_do || 'không nhận đơn mới')}: app không cho đặt đơn mới ở tủ này — chọn tủ khác (chỉ "Nhập mã sai" thử được ở đây).</div>`;
   }
-  html += (L.luu_y || []).map((c) => `<div class="note run-note">ℹ ${esc(c)}</div>`).join('');
-
-  if (L.chuan_bi.length) {
-    const xong = L.giai_doan !== 'chuan-bi';
-    html += `<div class="section ${xong ? 'dimmed' : ''}"><div class="section-head"><h3>1 · Chuẩn bị</h3><span class="count">${xong ? 'đã xong' : 'cửa tự đóng như thường'}</span></div>
-      <ol class="steps">${L.chuan_bi.map((b) => `<li>${md(b)}</li>`).join('')}</ol>`;
-    if (L.giai_doan === 'chuan-bi') {
-      html += `<div class="start-box"><button class="btn btn-primary btn-lg" data-act="bat-dau" ${L.chuan_bi_xong ? '' : 'disabled'}>▶ Bắt đầu</button>
-        <div class="muted">Bấm khi đã làm xong phần chuẩn bị. Từ lúc bấm: ${esc(L.cua.mo_ta)}.${L.tu_bat_dau ? ' Quên bấm cũng được: lần mở đó tự bắt đầu tình huống.' : ''}</div></div>`;
-    }
-    html += '</div>';
+  if (A.gan === false) {
+    html += '<div class="note run-note">ℹ Tủ chưa gán bộ điều khiển ảo nên app ghi "Mất kết nối" và không cho đặt đơn — xem dải vàng phía trên.</div>';
   }
-  html += `<div class="section ${L.giai_doan === 'chuan-bi' ? 'dimmed' : ''}"><div class="section-head"><h3>${L.chuan_bi.length ? '2 · ' : ''}Các bước</h3>
-    ${L.giai_doan === 'chuan-bi' ? '<span class="count">sau khi bấm Bắt đầu</span>' : ''}</div>
-    <ol class="steps">${L.buoc.map((b) => `<li>${md(b)}</li>`).join('')}</ol></div>`;
-
-  if (L.giai_doan !== 'loi') {
-    const dat = L.kiem.filter((k) => k.kq === 'dat').length;
-    const truot = L.kiem.filter((k) => k.kq === 'truot').length;
-    html += `<div class="section"><div class="section-head"><h3>Kết quả mong đợi</h3>
-      <span class="count">${dat}/${L.kiem.length} đạt${truot ? ` · <span style="color:var(--bad)">${truot} sai</span>` : ''}</span></div><ul class="checks">
-      ${L.kiem.map((k, i) => {
-        const cls2 = k.kq === 'dat' ? 'pass' : k.kq === 'truot' ? 'fail' : 'wait';
-        const ico = k.kq === 'dat' ? '✓' : k.kq === 'truot' ? '✕' : (k.tu_dong ? '…' : '?');
-        const nut = k.tu_dong ? '' : `<div class="mark">
-          <button class="y ${k.kq === 'dat' ? 'on' : ''}" data-act="danh-dau" data-i="${i}" data-v="1" title="Đúng như mong đợi">Đúng</button>
-          <button class="n ${k.kq === 'truot' ? 'on' : ''}" data-act="danh-dau" data-i="${i}" data-v="0" title="Không đúng">Sai</button></div>`;
-        return `<li class="check ${cls2}"><span class="ico">${ico}</span>
-          <div><div class="kind ${k.tu_dong ? 'auto' : ''}">${k.tu_dong ? 'Tự kiểm' : 'Tự xem'}</div><div class="t">${esc(k.ten)}</div>${k.goi_y ? `<div class="h">${esc(k.goi_y)}</div>` : ''}</div>${nut}</li>`;
-      }).join('')}</ul></div>`;
-
-    if (L.dong_thoi_gian.length) {
-      const goc = L.san_sang_luc || L.bat_dau;
-      html += `<div class="section"><div class="section-head"><h3>Diễn biến</h3><span class="count">tính từ lúc bắt đầu</span></div>
-        <div class="card" style="padding:12px 12px 2px"><ul class="timeline">${L.dong_thoi_gian.map((e) =>
-          `<li class="${esc(e.loai)}"><span class="tm">+${dongHo(e.luc - goc)}</span>${esc(e.text)}</li>`).join('')}</ul></div></div>`;
-    }
+  html += '<div class="note run-note">Bảng thử không tự làm gì: không giữ cửa, không đóng cửa, không chấm. <b>N</b> = số ô kiosk báo mở.</div>';
+  let so = 1;
+  if (kb.chuan_bi.length) {
+    html += `<div class="section"><div class="section-head"><h3>${so++} · Chuẩn bị</h3></div>
+      <ol class="steps">${kb.chuan_bi.map((b) => `<li>${md(b)}</li>`).join('')}</ol></div>`;
   }
+  html += `<div class="section"><div class="section-head"><h3>${so++} · Các bước</h3></div>
+    <ol class="steps">${kb.buoc.map((b) => `<li>${md(b)}</li>`).join('')}</ol></div>`;
+  html += `<div class="section"><div class="section-head"><h3>${so} · Kết quả cần thấy</h3><span class="count">${kb.mong_doi.length} mục</span></div><ul class="checks">
+    ${kb.mong_doi.map((k) => `<li class="check wait"><span class="ico">•</span>
+      <div>${k.xem_o ? '<div class="kind auto">Xem trạng thái ô</div>' : ''}<div class="t">${esc(k.ten)}</div>${k.goi_y ? `<div class="h">${esc(k.goi_y)}</div>` : ''}</div></li>`).join('')}</ul></div>`;
   html += logHTML();
   setHTML(cot, html);
 }
@@ -410,48 +333,33 @@ window.addEventListener('resize', coGian);
 // ------------------------------------------------------------------ bấm
 document.addEventListener('click', async (ev) => {
   const kbBtn = ev.target.closest('.scenario');
-  if (kbBtn) { chay(kbBtn.dataset.kb); return; }
+  if (kbBtn) { chonKichBan(kbBtn.dataset.kb); return; }
   const el = ev.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const act = el.dataset.act;
-  if (act === 'chay') chay(el.dataset.kb, true);
-  else if (act === 'bat-dau') { el.disabled = true; await lam('api/bat-dau', {}); }
-  else if (act === 'dung') lam('api/dung', {}, 'Đã dừng tình huống.');
-  else if (act === 'cua') { el.disabled = true; await lam('api/cua', { viec: el.dataset.viec }); }
-  else if (act === 'danh-dau') {
-    const i = Number(el.dataset.i);
-    const daChon = el.classList.contains('on');
-    await lam('api/danh-dau', { i, dung: daChon ? null : el.dataset.v === '1' });
-  } else if (act === 'bao-dong') lam('api/cua', { viec: 'bao-dong', so_o: Number(el.dataset.o) });
-  else if (act === 'dong-o') lam('api/cua', { viec: 'dong-o', so_o: Number(el.dataset.o) });
+  if (act === 'bo-chon') chonKichBan('');
+  else if (act === 'cua') { el.disabled = true; await lam('api/cua', { viec: el.dataset.viec }); el.disabled = false; }
+  else if (act === 'bao-dong') lam('api/cua', { viec: 'bao-dong', so_o: Number(el.dataset.o) });
+  else if (act === 'dong-o') { el.disabled = true; await lam('api/cua', { viec: 'dong-o', so_o: Number(el.dataset.o) }); el.disabled = false; }
   else if (act === 'tim-o-ket') lam('api/tim-o-ket', {}, 'Đã kiểm tra lại cửa các ô.');
   else if (act === 'an-banner') { anBanner = true; $('#bannerOKet').hidden = true; }
   else if (act === 'bat-kiosk') lam('api/bat-kiosk', {}, 'Đang bật lại kiosk…');
 });
 
+function chonKichBan(id) {
+  CHON = id || '';
+  localStorage.setItem('kiosk-thu-kb', CHON);
+  if (S) ve();
+  if (CHON) $('#cotPhai').scrollTop = 0;
+}
+
 document.addEventListener('toggle', (ev) => {
   if (ev.target.matches && ev.target.matches('details.log-wrap')) logOpen = ev.target.open;
 }, true);
 
-async function chay(id, laiTuDau = false) {
-  const L = S && S.luot;
-  if (TRAM && L && ['chuan-bi', 'san-sang'].includes(L.giai_doan) && L.chu && L.chu !== AI
-    && !confirm('Tủ này đang có NGƯỜI KHÁC thử. Chạy tình huống mới sẽ dừng lượt của họ. Tiếp tục?')) return;
-  if (L && L.giai_doan === 'san-sang') {
-    const kb = S.kich_ban.find((x) => x.id === L.kb);
-    const hoiLai = laiTuDau && L.kb === id
-      ? `Làm lại "${kb.ten}" từ đầu? Cửa đang giữ (nếu có) sẽ được đóng.`
-      : `Đang chạy "${kb ? kb.ten : L.kb}". Dừng và chuyển sang tình huống mới?`;
-    if (!confirm(hoiLai)) return;
-  }
-  await lam('api/chay', { id });
-}
-
 $('#chonTu').addEventListener('change', async (e) => {
   const v = e.target.value;
   if (!v) return;
-  const L = S && S.luot;
-  if (!TRAM && L && L.giai_doan === 'san-sang' && !confirm('Đổi tủ sẽ dừng tình huống đang chạy. Tiếp tục?')) { tuDaVe = ''; e.target.blur(); hoi(); return; }
   e.target.blur();
   tuDaVe = '';
   kioskSrc = '';

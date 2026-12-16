@@ -1,7 +1,10 @@
 """Các tình huống thử kiosk. Thêm / sửa tình huống: chỉ sửa danh sách KICH_BAN ở cuối file.
 
 Công cụ KHÔNG đăng nhập, KHÔNG tạo đơn: người thử đặt đơn trên app bằng tài khoản đang có trên production, gõ mã trên
-kiosk ảo như khách. Công cụ chỉ là phần cứng của tủ (khoá, cảm biến cửa) và tự đóng / giữ cửa theo tình huống.
+kiosk ảo như khách. Công cụ chỉ là phần cứng của tủ (khoá, cảm biến cửa). Bảng thử chỉ HIỆN HƯỚNG DẪN của tình huống
+được bấm (chuẩn bị, các bước, kết quả cần thấy): cửa ô KHÔNG tự đóng, người thử tự bấm "Đóng cửa ô #N" đúng lúc
+tình huống cần (đóng ngay / quên đóng / quay lại đóng) và tự đối chiếu kết quả. Viết bước theo cách đó.
+(`cua`, `giu_o`, `Tu(...)` bên dưới vẫn dùng cho API chạy tình huống cũ — api/chay; giao diện không gọi nữa.)
 
 Mỗi tình huống gồm:
 - `chuan_bi`: việc làm TRƯỚC khi bấm "Bắt đầu" (lúc này cửa tự đóng như thường). Trống ⇒ bắt đầu ngay khi chọn.
@@ -74,10 +77,12 @@ MO_LAI_THUE = {"giu_o": ("OCCUPIED",), "viec_giu": "mở lại ô đang thuê"}
 # ---------------------------------------------------------------- việc làm trên app (tài khoản thật / demo)
 APP_GUI = ("App, tài khoản **người gửi**: **Gửi hàng** → tủ **{tu}** → người nhận là một tài khoản KHÁC → thanh toán "
            "(màn VietQR có nút **Giả lập thanh toán (test)**).")
-KIOSK_BO = "Kiosk: **Mở tủ** → gõ **mã gửi hàng** (trong app người gửi) → **Đã bỏ hàng xong**. Cửa tự đóng sau vài giây."
+KIOSK_BO = ("Kiosk: **Mở tủ** → gõ **mã gửi hàng** (trong app người gửi) → **Đã bỏ hàng xong** → bấm **Đóng cửa ô "
+            "#N** ở thẻ Cửa ô của bảng thử.")
 APP_THUE = ("App, tài khoản **người thuê**: **Thuê tủ** → tủ **{tu}** → thanh toán (màn VietQR có nút **Giả lập thanh "
             "toán (test)**).")
-KIOSK_CAT = "Kiosk: **Mở tủ** → gõ **mã thuê** (trong app) → **Đã bỏ hàng xong**. Cửa tự đóng sau vài giây."
+KIOSK_CAT = ("Kiosk: **Mở tủ** → gõ **mã thuê** (trong app) → **Đã bỏ hàng xong** → bấm **Đóng cửa ô #N** ở thẻ Cửa ô "
+             "của bảng thử.")
 CHUAN_BI_LAY = [APP_GUI, KIOSK_BO, "App, tài khoản **người nhận**: đơn nhận có **mã lấy hàng**."]
 CHUAN_BI_DANG_THUE = [APP_THUE, KIOSK_CAT]
 
@@ -90,7 +95,8 @@ KHONG_PHIEU_O_TRONG = Tu(
     "Không có phiếu sự cố — ô #{o} không chuyển \"Chờ kiểm tra\"",
     lambda r: _o_trong_khong_phieu(r) and r.dong_lau(45),
     lambda r: r.tung_cho_kiem,
-    "Ô trống mà có phiếu \"Cửa ô quên đóng\" thì máy chủ chuyển ô sang Chờ kiểm tra. Tự đạt khi cửa đã đóng 45 giây.")
+    "Ô trống mà có phiếu \"Cửa ô quên đóng\" thì máy chủ chuyển ô sang Chờ kiểm tra. Xem thẻ Ô của tủ khoảng 45 giây sau "
+    "khi đóng cửa.")
 
 KHONG_PHIEU_O_CO_DO = Tay(
     "Không có phiếu \"Cửa ô #{o} quên đóng\"",
@@ -119,7 +125,7 @@ ADMIN_THAY = Tay(
 
 CHAN_KHI_MO = Tay(
     "KTV KHÔNG hoàn tất được phiếu khi cửa còn mở",
-    "Trên app {ktv}, bấm hoàn tất lúc bảng thử còn giữ cửa mở — app phải báo cửa chưa đóng.")
+    "Trên app {ktv}, bấm hoàn tất lúc cửa ô còn mở (chưa bấm Đóng cửa) — app phải báo cửa chưa đóng.")
 
 PHIEU_XONG = Tay("KTV hoàn tất phiếu sau khi đóng cửa, không cần ảnh", "Trên app của {ktv}.")
 
@@ -138,7 +144,7 @@ KICH_BAN: list[KichBan] = [
         chuan_bi=CHUAN_BI_LAY, cua="tu-dong",
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã lấy hàng** (app người nhận).",
-            "Ô mở; cửa tự đóng sau khoảng 6 giây (= khách đóng cửa).",
+            "Ô mở ⇒ bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô ngay (= khách lấy hàng rồi đóng cửa).",
             "Đợi kiosk báo cửa đã đóng và tự về màn chính.",
             "Bấm **Mở tủ** và gõ lại đúng mã đó một lần nữa.",
         ],
@@ -159,10 +165,11 @@ KICH_BAN: list[KichBan] = [
         chuan_bi=CHUAN_BI_LAY, cua="giu", **LAY,
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã lấy hàng** (app người nhận).",
-            "Đừng làm gì thêm: bảng thử giữ cửa ô MỞ (khách quên đóng).",
-            "Chờ qua mốc {moc} (phiếu thường có trong khoảng 1 phút sau mốc) — xem thanh đếm giờ ở thẻ Cửa ô.",
+            "Ô mở ⇒ KHÔNG bấm Đóng cửa: để cửa ô MỞ (khách quên đóng).",
+            "Chờ qua mốc {moc} tính từ lúc ô mở (phiếu thường có trong khoảng 1 phút sau mốc) — xem đồng hồ \"mở được\" "
+            "cạnh nút Đóng cửa ở thẻ Cửa ô.",
             "App {ktv}: mở phiếu, thử hoàn tất lúc cửa còn mở — phải bị từ chối.",
-            "Bấm **Đóng cửa** ở thẻ Cửa ô (= KTV tới đóng cửa ô).",
+            "Bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô (= KTV tới đóng cửa ô).",
             "App {ktv}: hoàn tất phiếu (không cần ảnh).",
         ],
         mong_doi=[
@@ -187,7 +194,8 @@ KICH_BAN: list[KichBan] = [
         chuan_bi=CHUAN_BI_LAY, cua="dong-sau", dong_sau=45, **LAY,
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã lấy hàng** (app người nhận).",
-            "Bảng thử giữ cửa mở 45 giây rồi tự đóng (khách quay lại đóng).",
+            "Ô mở ⇒ để cửa mở khoảng 45 giây (đồng hồ \"mở được\" ở thẻ Cửa ô), rồi bấm **Đóng cửa ô #{o}** — phải TRƯỚC "
+            "mốc {moc} (khách quên rồi quay lại đóng).",
             "Xem kiosk: nhắc đóng cửa trong lúc mở, báo đã đóng khi cửa đóng.",
             "Chờ qua mốc {moc} để chắc chắn không có phiếu.",
         ],
@@ -198,7 +206,7 @@ KICH_BAN: list[KichBan] = [
             Tu("Ô #{o} về Trống", lambda r: r.da_mo and not r.cua_mo and r.o == "AVAILABLE"),
             Tu("Không tạo phiếu (đã qua mốc) — ô không chuyển \"Chờ kiểm tra\"",
                lambda r: _o_trong_khong_phieu(r) and r.qua_moc(60), lambda r: r.tung_cho_kiem,
-               "Tự đạt khi đã qua mốc + 1 phút mà ô vẫn Trống."),
+               "Qua mốc + 1 phút mà ô vẫn Trống (xem thẻ Ô của tủ)."),
         ],
     ),
     # ======================= GỬI HÀNG =======================
@@ -210,7 +218,7 @@ KICH_BAN: list[KichBan] = [
         buoc=[
             APP_GUI,
             "Kiosk: **Mở tủ** → gõ **mã gửi hàng** (trong app người gửi).",
-            "Ô mở ⇒ bấm **Đã bỏ hàng xong**. Cửa tự đóng sau khoảng 6 giây.",
+            "Ô mở ⇒ bấm **Đã bỏ hàng xong** trên kiosk, rồi bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
         ],
         mong_doi=[
             KIOSK_MAN_O,
@@ -229,10 +237,10 @@ KICH_BAN: list[KichBan] = [
         buoc=[
             APP_GUI,
             "Kiosk: **Mở tủ** → gõ **mã gửi hàng** → **Đã bỏ hàng xong**.",
-            "Đừng đóng cửa: bảng thử giữ cửa ô MỞ.",
-            "Chờ qua mốc {moc} (phiếu thường có trong khoảng 1 phút sau mốc).",
-            "Bấm **Đóng cửa** ở thẻ Cửa ô.",
-            "Người nhận lấy hàng: **Mở tủ** → gõ **mã lấy hàng** (lần này cửa tự đóng).",
+            "KHÔNG bấm Đóng cửa: để cửa ô MỞ.",
+            "Chờ qua mốc {moc} tính từ lúc ô mở (phiếu thường có trong khoảng 1 phút sau mốc).",
+            "Bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
+            "Người nhận lấy hàng: **Mở tủ** → gõ **mã lấy hàng** → lấy xong bấm **Đóng cửa ô #{o}** ngay.",
             "App {ktv}: hoàn tất phiếu.",
         ],
         mong_doi=[
@@ -263,7 +271,7 @@ KICH_BAN: list[KichBan] = [
             "Bấm **Gửi hàng cho người khác** ở đầu màn. Gõ email của chính mình vào ô email người nhận để thấy kiosk chặn, "
             "rồi sửa thành SĐT + email của một tài khoản KHÁC → **Tạo đơn gửi hàng**.",
             "Màn VietQR: bấm **Giả lập thanh toán (test)** ⇒ ô tự mở.",
-            "Ô mở ⇒ bấm **Đã bỏ hàng xong**. Cửa tự đóng sau khoảng 6 giây.",
+            "Ô mở ⇒ bấm **Đã bỏ hàng xong** trên kiosk, rồi bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
         ],
         mong_doi=[
             Tay("Gõ email / SĐT của chính mình ⇒ kiosk báo \"tài khoản của chính bạn\", nút Tạo đơn gửi hàng bị khoá"),
@@ -285,7 +293,7 @@ KICH_BAN: list[KichBan] = [
         buoc=[
             APP_THUE,
             "Kiosk: **Mở tủ** → gõ **mã thuê** (trong app).",
-            "Ô mở ⇒ bấm **Đã bỏ hàng xong** (cất đồ xong). Cửa tự đóng sau khoảng 6 giây.",
+            "Ô mở ⇒ bấm **Đã bỏ hàng xong** (cất đồ xong), rồi bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
         ],
         mong_doi=[
             KIOSK_MAN_O,
@@ -302,8 +310,8 @@ KICH_BAN: list[KichBan] = [
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã thuê**.",
             "Kiosk hỏi kết thúc hay dùng tiếp ⇒ bấm **Chỉ lấy/cất đồ — tiếp tục thuê** (nút dưới).",
-            "Đừng đóng cửa: bảng thử giữ cửa ô MỞ. Chờ qua mốc {moc}.",
-            "Bấm **Đóng cửa** ở thẻ Cửa ô.",
+            "KHÔNG bấm Đóng cửa: để cửa ô MỞ. Chờ qua mốc {moc} tính từ lúc ô mở.",
+            "Bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
             "App {ktv}: hoàn tất phiếu.",
         ],
         mong_doi=[
@@ -327,7 +335,7 @@ KICH_BAN: list[KichBan] = [
         buoc=[
             "Kiosk: **Mở tủ** → gõ **mã thuê**.",
             "Bấm **Lấy hết đồ & kết thúc thuê**, rồi bấm **Kết thúc thuê** ở hộp hỏi lại.",
-            "Cửa tự đóng sau khoảng 6 giây.",
+            "Lấy đồ xong ⇒ bấm **Đóng cửa ô #{o}** ở thẻ Cửa ô.",
         ],
         mong_doi=[
             Tay("Kiosk hỏi lại trước khi kết thúc thuê"),
@@ -346,7 +354,7 @@ KICH_BAN: list[KichBan] = [
         mong_doi=[
             Tay("Kiosk báo \"Mã không hợp lệ hoặc đã hết hạn\""),
             Tu("Không ô nào mở", lambda r: r.da_cho(20) and not r.co_o_nao_mo, lambda r: r.co_o_nao_mo,
-               "Tự đạt sau 20 giây không có ô nào mở."),
+               "Thẻ Cửa ô không có ô nào mở."),
         ],
     ),
 ]

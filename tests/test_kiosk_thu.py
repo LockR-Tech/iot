@@ -1096,6 +1096,47 @@ class PhienThuTest(unittest.TestCase):
         self.assertTrue(all({"id", "ten", "nhom", "cua", "co_chuan_bi"} <= set(k) for k in tt["kich_ban"]))
         json.dumps(tt)
 
+    def test_chi_huong_dan_cua_khong_tu_dong(self):
+        """Chế độ chỉ hướng dẫn: cửa tủ ảo không tự đóng; mỗi ô đang mở có giờ mở cho đồng hồ "mở được"."""
+        self._san_tu()
+        self.assertIsNone(self.cua.phan_cung["tu_dong_sau"])
+        mo(self.cua, 2)
+        tt = self.phien.trang_thai()
+        self.assertIsNone(tt["tu_ao"]["tu_dong_sau"])
+        self.assertEqual(tt["tu_ao"]["cua_mo"], [3])
+        self.assertEqual(set(tt["tu_ao"]["mo_tu_luc"]), {"3"})
+        self.phien.thao_tac_cua("dong-o", 3)
+        self.assertIn({"lenh": "dong", "o": 2}, self.cua.tu_ao.lenh, "nút Đóng cửa ô #3 gửi lệnh đóng cho tủ ảo")
+        dong(self.cua, 2, "nguoi-thu")   # tủ ảo báo cửa đã đóng
+        self.assertEqual(self.phien.trang_thai()["tu_ao"]["mo_tu_luc"], {})
+
+    def test_chi_huong_dan_du_noi_dung_va_trang_thai_o(self):
+        self.api.so_do_tu.return_value = {"cells": [{"boxNumber": 2, "status": "OCCUPIED", "cellType": "STANDARD"},
+                                                    {"boxNumber": 1, "status": "AVAILABLE"}]}
+        self._san_tu()
+        self.phien.trang_thai()
+        han = time.time() + 3
+        while self.phien.o_xem["tu"] != 4 and time.time() < han:
+            time.sleep(0.02)
+        tt = self.phien.trang_thai()
+        self.assertEqual([(o["so_o"], o["ten"]) for o in tt["o_tu"]["o"]], [(1, "Trống"), (2, "Đang dùng")])
+        kb = {k["id"]: k for k in tt["kich_ban"]}
+        self.assertEqual(set(kb), {k.id for k in kich_ban.KICH_BAN})
+        for k in kb.values():
+            self.assertTrue(k["buoc"] and k["mong_doi"], k["id"])
+            self.assertTrue(all({"ten", "goi_y", "xem_o"} <= set(m) for m in k["mong_doi"]))
+        chu = json.dumps(tt["kich_ban"], ensure_ascii=False)
+        for ngoac in ("{tu}", "{o}", "{moc}", "{ktv}", "{ma_sai}"):
+            self.assertNotIn(ngoac, chu)
+        self.assertIn("CAB-A", chu)
+        self.assertIn("KTV Bốn", chu)
+        self.assertIn("1 phút 30 giây", chu, "mốc đọc từ cài đặt iot")
+        self.assertIn(self.phien.ma_sai, " ".join(kb["ma-sai"]["buoc"]))
+        viec = " ".join(b for k in kb.values() for b in k["chuan_bi"] + k["buoc"])
+        self.assertNotIn("tự đóng", viec, "cửa không tự đóng — hướng dẫn không được nói vậy")
+        self.assertNotIn("bảng thử giữ", viec)
+        self.assertIn("Đóng cửa ô #N", viec)
+
 
 class BangDieuKhienTest(unittest.TestCase):
     """Máy chủ cục bộ chỉ nhận yêu cầu JSON từ chính trang (chặn trang web lạ gọi vào)."""
