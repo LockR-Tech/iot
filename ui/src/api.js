@@ -106,6 +106,10 @@ export const unlockWithCode    = (lockerId, accessCode)         => be('POST', '/
 // backend chỉ nhận khi ô của đơn vừa được mở thành công).
 export const confirmDropWithCode = (lockerId, accessCode)       => be('POST', '/api/iot/confirm-drop-with-code', { lockerId, code: accessCode });
 export const endRentalWithCode   = (lockerId, accessCode)       => be('POST', '/api/iot/end-rental-with-code', { lockerId, code: accessCode });
+// F2-G19 — trả phí quá hạn tại kiosk bằng chính mã lấy hàng (không đăng nhập; số tiền do máy chủ tính từ đơn).
+export const overdueFeeCheckout  = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/checkout', { lockerId, code: accessCode });
+export const overdueFeeStatus    = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/status', { lockerId, code: accessCode });
+export const overdueFeeSimulate  = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/simulate', { lockerId, code: accessCode });
 // Người thuê đã đăng nhập trên kiosk kết thúc lượt thuê.
 export const endRental         = (token, orderId)     => be('POST', `/api/orders/${orderId}/pickup-storage`, null, token);
 export const pickupOrder       = (orderId, token)     => be('POST', '/api/iot/pickup', { orderId }, token);
