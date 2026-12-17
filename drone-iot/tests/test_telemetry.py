@@ -161,6 +161,19 @@ class TelemetryPayloadTest(unittest.TestCase):
         self.assertEqual([w["text"] for w in warnings], [f"PreArm: check {i}" for i in range(2, 7)])
         self.assertEqual(warnings[0]["severity"], "WARNING")
 
+    def test_blackbox_extended_groups_are_included_when_present(self):
+        state = DroneState()
+        state.apply(message("ATTITUDE", roll=0.1, pitch=-0.05), now=1.0)
+        state.apply(message("SERVO_OUTPUT_RAW", servo1_raw=1510, servo2_raw=1515, servo3_raw=1520, servo4_raw=1525), now=1.0)
+        state.apply(message("RC_CHANNELS", chan1_raw=1500, chan2_raw=1500, chan3_raw=1620, chan4_raw=1500, rssi=200), now=1.0)
+        state.apply(message("RAW_IMU", xgyro=100, ygyro=20, zgyro=-10, xacc=50, yacc=-20, zacc=-1000), now=1.0)
+        state.apply(message("SCALED_PRESSURE", press_abs=1011.2, temperature=3050), now=1.0)
+
+        payload = payload_of(state, now=1.5)
+        self.assertIn("blackbox", payload)
+        self.assertEqual([1510, 1515, 1520, 1525], payload["blackbox"]["motorPwms"])
+        self.assertEqual(1011.2, payload["blackbox"]["pressureHpa"])
+
 
 if __name__ == "__main__":
     unittest.main()

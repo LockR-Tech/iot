@@ -426,6 +426,56 @@ class RatesTest(unittest.TestCase):
         self.assertEqual(5, with_box["GLOBAL_POSITION_INT"])
         self.assertEqual(2, with_box["GPS_RAW_INT"])
         self.assertEqual(10, message_rates(10, 5)["GLOBAL_POSITION_INT"])
+        self.assertEqual(2, with_box["RAW_IMU"])
+        self.assertEqual(2, with_box["SCALED_PRESSURE"])
+        self.assertEqual(2, with_box["ESC_TELEMETRY_1_TO_4"])
+
+
+class ExtendedTelemetryTest(unittest.TestCase):
+    def test_summary_captures_nine_groups_and_incident_events(self):
+        class Msg:
+            def __init__(self, kind, **kw):
+                self._kind = kind
+                self.__dict__.update(kw)
+
+            def get_type(self):
+                return self._kind
+
+            def get_msgbuf(self):
+                return b"\xfe\x01"
+
+        tracks = []
+        clock = Clock()
+        rec = FlightRecorder(Path(tempfile.mkdtemp()), "DRONE-S550-07", clock=clock, monotonic=clock)
+        rec.on_message(Msg("HEARTBEAT", base_mode=ARMED_FLAG, custom_mode=4, system_status=4,
+                           autopilot=3, type=2), True)
+        rec._session.summary.on_track = tracks.append
+        rec.on_message(Msg("VFR_HUD", groundspeed=8.5, airspeed=9.1, climb=1.4), True)
+        rec.on_message(Msg("SYS_STATUS", voltage_battery=15800, current_battery=1850, battery_remaining=78), True)
+        rec.on_message(Msg("ATTITUDE", roll=0.1, pitch=-0.05), True)
+        rec.on_message(Msg("GPS_RAW_INT", fix_type=3, eph=95, satellites_visible=14), True)
+        rec.on_message(Msg("SERVO_OUTPUT_RAW", servo1_raw=1520, servo2_raw=1515, servo3_raw=1525, servo4_raw=1518), True)
+        rec.on_message(Msg("ESC_TELEMETRY_1_TO_4", rpm=[6100, 6120, 6080, 6110], temperature=[42, 43, 41, 42]), True)
+        rec.on_message(Msg("RC_CHANNELS", chan1_raw=1500, chan2_raw=1502, chan3_raw=1620, chan4_raw=1498, rssi=200), True)
+        rec.on_message(Msg("SCALED_PRESSURE", press_abs=1012.4, temperature=3120), True)
+        rec.on_message(Msg("RAW_IMU", xgyro=120, ygyro=-50, zgyro=30, xacc=4000, yacc=100, zacc=-980), True)
+        clock.advance(2)
+        rec.on_message(Msg("GLOBAL_POSITION_INT", lat=109000000, lon=1064000000, relative_alt=25000, hdg=9000), True)
+        rec.on_message(Msg("RC_CHANNELS", chan1_raw=1500, chan2_raw=1500, chan3_raw=1500, chan4_raw=1500, rssi=0), True)
+        rec.close_now("TEST_DONE")
+
+        self.assertEqual(1, len(tracks))
+        pt = tracks[0]
+        self.assertEqual(9.1, pt["airspeedMs"])
+        self.assertEqual([1520, 1515, 1525, 1518], pt["motorPwms"])
+        self.assertEqual([6100, 6120, 6080, 6110], pt["motorRpms"])
+        self.assertEqual([1500, 1502, 1620, 1498], pt["rcChannels"])
+        self.assertEqual(1012.4, pt["pressureHpa"])
+        self.assertEqual("REAL_DRONE", pt["dataSource"])
+        events_path = next((rec.root / OUTBOX).iterdir()) / "events.jsonl"
+        kinds = [json.loads(line)["kind"] for line in events_path.read_text(encoding="utf-8").splitlines() if line]
+        self.assertIn("IMPACT_DETECTED", kinds)
+        self.assertIn("RC_LOST", kinds)
 
 
 if __name__ == "__main__":

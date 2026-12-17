@@ -4,6 +4,7 @@ Không phụ thuộc pymavlink: nhận message qua `get_type()` và thuộc tín
 bằng đối tượng giả. Đơn vị MAVLink được đổi sang đơn vị thường dùng ngay tại đây; giá trị
 autopilot báo "không biết" (65535, -1, 255…) thành None.
 """
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ class DroneState:
         self.flight = Group()
         self.landed = Group()
         self.warnings: list[dict] = []
+        self._blackbox_ext: dict = {}
 
     def set_serial_open(self, is_open: bool) -> None:
         with self._lock:
@@ -87,6 +89,9 @@ class DroneState:
                     fixType=msg.fix_type,
                     satellites=None if msg.satellites_visible == 255 else msg.satellites_visible,
                 )
+                eph = getattr(msg, "eph", 65535)
+                if eph is not None and eph != 65535:
+                    self._blackbox_ext["hdop"] = round(eph / 100.0, 2)
             elif kind == "SYS_STATUS":
                 voltage = None if msg.voltage_battery == 65535 else round(msg.voltage_battery / 1000, 2)
                 percent, source = battery.resolve(
@@ -105,6 +110,50 @@ class DroneState:
                     groundSpeedMs=round(msg.groundspeed, 2),
                     climbMs=round(msg.climb, 2),
                 )
+                airspeed = getattr(msg, "airspeed", None)
+                if airspeed is not None:
+                    self._blackbox_ext["airspeedMs"] = round(airspeed, 2)
+            elif kind == "ATTITUDE":
+                self._blackbox_ext["rollDeg"] = round(math.degrees(msg.roll), 1)
+                self._blackbox_ext["pitchDeg"] = round(math.degrees(msg.pitch), 1)
+            elif kind == "SERVO_OUTPUT_RAW":
+                pwms = [int(getattr(msg, f"servo{i}_raw", 0)) for i in range(1, 5)]
+                if any(p > 0 for p in pwms):
+                    self._blackbox_ext["motorPwms"] = pwms
+            elif kind == "ESC_TELEMETRY_1_TO_4":
+                rpms = list(getattr(msg, "rpm", []) or [])
+                if rpms:
+                    self._blackbox_ext["motorRpms"] = [int(r) for r in rpms[:4]]
+                temps = [t for t in (getattr(msg, "temperature", []) or []) if t is not None and t != 0]
+                if temps:
+                    max_t = round(max(temps), 1)
+                    self._blackbox_ext["escTempC"] = max_t
+                    self._blackbox_ext["escStatus"] = "OVERHEAT" if max_t >= 85 else "OK"
+            elif kind == "RAW_RPM":
+                rpm = getattr(msg, "frequency", None)
+                if rpm is not None:
+                    self._blackbox_ext["motorRpms"] = [int(round(rpm))]
+            elif kind == "RC_CHANNELS":
+                chans = [int(getattr(msg, f"chan{i}_raw", 0)) for i in range(1, 5)]
+                if any(c > 0 for c in chans):
+                    self._blackbox_ext["rcChannels"] = chans
+                rssi = getattr(msg, "rssi", 255)
+                if rssi is not None and rssi != 255:
+                    self._blackbox_ext["rcRssi"] = int(round(rssi * 100 / 254))
+            elif kind == "RAW_IMU":
+                self._blackbox_ext["gyroX"] = round(msg.xgyro / 1000.0, 3)
+                self._blackbox_ext["gyroY"] = round(msg.ygyro / 1000.0, 3)
+                self._blackbox_ext["gyroZ"] = round(msg.zgyro / 1000.0, 3)
+                self._blackbox_ext["accelX"] = round(msg.xacc / 1000.0 * 9.80665, 2)
+                self._blackbox_ext["accelY"] = round(msg.yacc / 1000.0 * 9.80665, 2)
+                self._blackbox_ext["accelZ"] = round(msg.zacc / 1000.0 * 9.80665, 2)
+            elif kind == "SCALED_PRESSURE":
+                press = getattr(msg, "press_abs", None)
+                if press is not None and press > 0:
+                    self._blackbox_ext["pressureHpa"] = round(press, 2)
+                temp = getattr(msg, "temperature", None)
+                if temp is not None:
+                    self._blackbox_ext["baroTempC"] = round(temp / 100.0, 1)
             elif kind == "EXTENDED_SYS_STATE":
                 self.landed.set(now, landedState=LANDED_STATES.get(msg.landed_state))
             elif kind == "STATUSTEXT" and msg.severity <= WARNING_SEVERITY:
@@ -131,4 +180,5 @@ class DroneState:
                     )
                 },
                 "warnings": list(self.warnings),
+                "blackbox": dict(self._blackbox_ext) if self._blackbox_ext else None,
             }

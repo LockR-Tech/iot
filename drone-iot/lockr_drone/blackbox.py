@@ -57,6 +57,9 @@ TRACK_INTERVAL_S = 1.0
 # Nghiêng quá ngần này độ khi đang arm ⇒ sự kiện ATTITUDE_EXTREME (lật, va chạm, mất ổn định).
 EXTREME_TILT_DEG = 60.0
 EXTREME_TILT_REPEAT_S = 10.0
+# Gia tốc tổng >= ngưỡng này (m/s², ~3.5G) khi đang arm ⇒ nghi ngờ va chạm mạnh (IMPACT_DETECTED).
+IMPACT_ACCEL_MS2 = 34.3
+IMPACT_REPEAT_S = 10.0
 # Ngưỡng pin (%): xuống dưới mỗi ngưỡng ghi một sự kiện; ngưỡng cuối là CRITICAL.
 BATTERY_THRESHOLDS = (30, 20, 10)
 BATTERY_HYSTERESIS = 5
@@ -156,8 +159,27 @@ class FlightSummary:
         self.current_max: Optional[float] = None
         self.min_satellites: Optional[int] = None
         self._speed: Optional[float] = None
+        self._airspeed: Optional[float] = None
+        self._climb: Optional[float] = None
         self._alt: Optional[float] = None
         self._battery: Optional[int] = None
+        self._voltage: Optional[float] = None
+        self._current: Optional[float] = None
+        self._roll_deg: Optional[float] = None
+        self._pitch_deg: Optional[float] = None
+        self._satellites: Optional[int] = None
+        self._gps_fix_type: Optional[int] = None
+        self._gps_hdop: Optional[float] = None
+        self._motor_pwms: Optional[list[int]] = None
+        self._motor_rpms: Optional[list[int]] = None
+        self._esc_temp_c: Optional[float] = None
+        self._esc_status: Optional[str] = None
+        self._rc_channels: Optional[list[int]] = None
+        self._rc_rssi: Optional[int] = None
+        self._gyro: Optional[tuple[float, float, float]] = None
+        self._accel: Optional[tuple[float, float, float]] = None
+        self._pressure_hpa: Optional[float] = None
+        self._baro_temp_c: Optional[float] = None
 
     def _airborne(self) -> bool:
         return self._landed in ("TAKEOFF", "IN_AIR", "LANDING")
@@ -212,27 +234,56 @@ class FlightSummary:
                 self._last_track_ts = ts
                 self.track_points += 1
                 if self.on_track is not None:
-                    self.on_track({
+                    track_point = {
                         "t": round(ts, 3),
                         "lat": lat,
                         "lng": lng,
                         "altM": alt,
                         "headingDeg": None if msg.hdg == 65535 else msg.hdg / 100,
                         "speedMs": self._speed,
+                        "airspeedMs": self._airspeed,
+                        "climbMs": self._climb,
+                        "rollDeg": self._roll_deg,
+                        "pitchDeg": self._pitch_deg,
                         "battery": self._battery,
+                        "voltageV": self._voltage,
+                        "currentA": self._current,
+                        "satellites": self._satellites,
+                        "gpsFixType": self._gps_fix_type,
+                        "gpsHdop": self._gps_hdop,
+                        "motorPwms": self._motor_pwms,
+                        "motorRpms": self._motor_rpms,
+                        "escTempC": self._esc_temp_c,
+                        "escStatus": self._esc_status,
+                        "rcChannels": self._rc_channels,
+                        "rcRssi": self._rc_rssi,
+                        "gyroX": self._gyro[0] if self._gyro else None,
+                        "gyroY": self._gyro[1] if self._gyro else None,
+                        "gyroZ": self._gyro[2] if self._gyro else None,
+                        "accelX": self._accel[0] if self._accel else None,
+                        "accelY": self._accel[1] if self._accel else None,
+                        "accelZ": self._accel[2] if self._accel else None,
+                        "pressureHpa": self._pressure_hpa,
+                        "baroTempC": self._baro_temp_c,
                         "mode": self._mode,
                         "landed": self._landed,
                         "armed": self._armed,
-                    })
+                        "dataSource": "REAL_DRONE",
+                    }
+                    self.on_track({k: v for k, v in track_point.items() if v is not None})
         elif kind == "VFR_HUD":
             self._speed = round(msg.groundspeed, 2)
+            self._airspeed = round(getattr(msg, "airspeed", 0.0), 2)
+            climb = round(msg.climb, 2)
+            self._climb = climb
             if self.armed_ts is not None:
                 self.max_speed_ms = self._speed if self.max_speed_ms is None else max(self.max_speed_ms, self._speed)
-                climb = round(msg.climb, 2)
                 self.max_climb_ms = climb if self.max_climb_ms is None else max(self.max_climb_ms, climb)
         elif kind == "SYS_STATUS":
             voltage = None if msg.voltage_battery == 65535 else round(msg.voltage_battery / 1000, 2)
             current = None if msg.current_battery < 0 else round(msg.current_battery / 100, 2)
+            self._voltage = voltage
+            self._current = current
             percent, _ = battery.resolve(
                 None if msg.battery_remaining < 0 else msg.battery_remaining, voltage, self.battery_cells)
             if voltage is not None and voltage >= 1:
@@ -246,13 +297,66 @@ class FlightSummary:
                 self.battery_end = percent
                 self.battery_min = percent if self.battery_min is None else min(self.battery_min, percent)
         elif kind == "ATTITUDE":
+            roll = round(math.degrees(msg.roll), 1)
+            pitch = round(math.degrees(msg.pitch), 1)
+            self._roll_deg = roll
+            self._pitch_deg = pitch
             if self._armed:
-                tilt = round(max(abs(math.degrees(msg.roll)), abs(math.degrees(msg.pitch))), 1)
+                tilt = max(abs(roll), abs(pitch))
                 self.max_tilt_deg = tilt if self.max_tilt_deg is None else max(self.max_tilt_deg, tilt)
         elif kind == "GPS_RAW_INT":
-            if self._armed and msg.satellites_visible != 255:
+            self._gps_fix_type = getattr(msg, "fix_type", None)
+            eph = getattr(msg, "eph", 65535)
+            if eph is not None and eph != 65535:
+                self._gps_hdop = round(eph / 100.0, 2)
+            if msg.satellites_visible != 255:
                 sats = msg.satellites_visible
-                self.min_satellites = sats if self.min_satellites is None else min(self.min_satellites, sats)
+                self._satellites = sats
+                if self._armed:
+                    self.min_satellites = sats if self.min_satellites is None else min(self.min_satellites, sats)
+        elif kind == "SERVO_OUTPUT_RAW":
+            pwms = [int(getattr(msg, f"servo{i}_raw", 0)) for i in range(1, 5)]
+            if any(p > 0 for p in pwms):
+                self._motor_pwms = pwms
+        elif kind == "ESC_TELEMETRY_1_TO_4":
+            rpms = list(getattr(msg, "rpm", []) or [])
+            if rpms:
+                self._motor_rpms = [int(r) for r in rpms[:4]]
+            temps = [t for t in (getattr(msg, "temperature", []) or []) if t is not None and t != 0]
+            if temps:
+                max_t = round(max(temps), 1)
+                self._esc_temp_c = max_t
+                self._esc_status = "OVERHEAT" if max_t >= 85 else "OK"
+        elif kind == "RAW_RPM":
+            rpm = getattr(msg, "frequency", None)
+            if rpm is not None:
+                self._motor_rpms = [int(round(rpm))]
+        elif kind == "RC_CHANNELS":
+            chans = [int(getattr(msg, f"chan{i}_raw", 0)) for i in range(1, 5)]
+            if any(c > 0 for c in chans):
+                self._rc_channels = chans
+            rssi = getattr(msg, "rssi", 255)
+            if rssi is not None and rssi != 255:
+                self._rc_rssi = int(round(rssi * 100 / 254))
+        elif kind == "RAW_IMU":
+            # MAVLink RAW_IMU: xgyro/ygyro/zgyro in mrad/s, xacc/yacc/zacc in mG.
+            self._gyro = (
+                round(msg.xgyro / 1000.0, 3),
+                round(msg.ygyro / 1000.0, 3),
+                round(msg.zgyro / 1000.0, 3),
+            )
+            self._accel = (
+                round(msg.xacc / 1000.0 * 9.80665, 2),
+                round(msg.yacc / 1000.0 * 9.80665, 2),
+                round(msg.zacc / 1000.0 * 9.80665, 2),
+            )
+        elif kind == "SCALED_PRESSURE":
+            press = getattr(msg, "press_abs", None)
+            if press is not None and press > 0:
+                self._pressure_hpa = round(press, 2)
+            temp = getattr(msg, "temperature", None)
+            if temp is not None:
+                self._baro_temp_c = round(temp / 100.0, 1)
 
     def to_dict(self, end_ts: Optional[float] = None) -> dict:
         end = end_ts if end_ts is not None else self.last_ts
@@ -349,6 +453,8 @@ class FlightRecorder:
         self._battery_level: Optional[int] = None   # số ngưỡng pin đã xuống dưới
         self._battery_percent: Optional[int] = None
         self._last_tilt_event: Optional[float] = None
+        self._last_impact_event: Optional[float] = None
+        self._rc_ok: Optional[bool] = None
         self._last_heartbeat_mono: Optional[float] = None
         self._autopilot_lost_since: Optional[float] = None
         self._mission: tuple[Optional[int], Optional[int]] = (None, None)
@@ -485,6 +591,30 @@ class FlightRecorder:
                 self._event(ts, "ATTITUDE_EXTREME", CRITICAL, f"Drone nghiêng {tilt:.0f}° khi đang arm",
                             {"rollDeg": round(math.degrees(msg.roll), 1),
                              "pitchDeg": round(math.degrees(msg.pitch), 1)})
+        elif kind == "RC_CHANNELS":
+            rssi = getattr(msg, "rssi", 255)
+            if rssi is None or rssi == 255:
+                return
+            rc_ok = rssi > 0
+            if self._rc_ok is True and not rc_ok:
+                self._event(ts, "RC_LOST", CRITICAL if self._armed else WARNING,
+                            "Mất tín hiệu điều khiển RC", {"rssi": rssi})
+            elif self._rc_ok is False and rc_ok:
+                self._event(ts, "RC_RESTORED", INFO, "Có lại tín hiệu điều khiển RC", {"rssi": rssi})
+            self._rc_ok = rc_ok
+        elif kind == "RAW_IMU":
+            if not self._armed:
+                return
+            ax = msg.xacc / 1000.0 * 9.80665
+            ay = msg.yacc / 1000.0 * 9.80665
+            az = msg.zacc / 1000.0 * 9.80665
+            accel_mag = math.sqrt(ax * ax + ay * ay + az * az)
+            if accel_mag >= IMPACT_ACCEL_MS2 and (
+                    self._last_impact_event is None or ts - self._last_impact_event >= IMPACT_REPEAT_S):
+                self._last_impact_event = ts
+                self._event(ts, "IMPACT_DETECTED", CRITICAL,
+                            f"Phát hiện xung lực va chạm mạnh ({accel_mag:.1f} m/s²)",
+                            {"accelMs2": round(accel_mag, 2)})
 
     # ─── sự kiện ngoài MAVLink (luồng chính) ───
 

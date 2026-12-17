@@ -87,4 +87,6 @@ def build_payload(
         group["stale"] = age_ms is None or age_ms > stale_after_s * 1000
         payload[name] = group
     payload["warnings"] = snapshot["warnings"]
+    if snapshot.get("blackbox"):
+        payload["blackbox"] = snapshot["blackbox"]
     return payload
