@@ -420,6 +420,11 @@ class DeliveryTracker:
                 self._correlation_id = cmd.get("correlationId") or self._correlation_id
                 self._start_drop(cmd.get("dropSimulationSeconds"), cmd.get("errorMessage"),
                                  bool(cmd.get("parcelRelease")))
+            elif event == "LID_TEST_DONE":
+                # Thử nắp xong (kể cả khi servo không nhả được): bỏ mục tiêu, chờ mã rời khung hình rồi mới thử lần sau.
+                self._drop_report_due = False
+                self._rearm_needed = True
+                self._clear_target(cmd.get("errorMessage") or "Đã thử nắp xong")
             elif self.state == RELEASE_FAILED:
                 # Servo đã báo lỗi: chỉ cập nhật lời nhắn, giữ trạng thái (không tự quét lại, không giao lại).
                 if event in ("LID_CLOSING", "PARCEL_RELEASE_FAILED"):
@@ -433,10 +438,6 @@ class DeliveryTracker:
             elif event == "DELIVERY_READY":
                 self._drop_report_due = False
                 self._set(COMPLETED, cmd.get("errorMessage") or STATE_MESSAGES[COMPLETED])
-            elif event == "LID_TEST_DONE":
-                # Thử nắp xong: bỏ mục tiêu, chờ mã rời khung hình rồi mới thử lần sau.
-                self._rearm_needed = True
-                self._clear_target(cmd.get("errorMessage") or "Đã thử nắp xong")
             elif event in ("LID_OPEN_FAILED", "LID_CLOSE_FAILED", "SAFETY_ABORT", "MARKER_REJECTED"):
                 self._drop_report_due = False
                 text = (f"Hệ thống từ chối mã: {cmd.get('errorMessage') or ''}" if event == "MARKER_REJECTED"

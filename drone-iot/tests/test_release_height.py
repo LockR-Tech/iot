@@ -233,6 +233,49 @@ class ReleaseHeightTest(unittest.TestCase):
         self.tracker.event_failed(event)
         self.assertEqual(self.tracker.due_event()["messageId"], event["messageId"])
 
+    # ─── chế độ thử nắp: nhả hàng (servo) như đơn thật ───
+
+    LID_TEST_TARGET = {"eventType": "DELIVERY_TARGET", "lockerId": 7, "compartmentId": 39, "arucoMarkerId": 0,
+                       "arucoDictionary": "DICT_4X4_50", "mode": "LID_TEST", "sessionId": "SESSION-LT"}
+
+    def open_lid_test(self):
+        self.tracker.observe([0])
+        self.tracker.handle_command(self.LID_TEST_TARGET)
+        for _ in range(10):
+            self.frame(at(1.2, marker=0))
+        self.tracker.handle_command({"eventType": "LID_OPENED", "sessionId": "SESSION-LT", "parcelRelease": True,
+                                     "releaseMaxHeightM": 0.5, "releaseHeightTimeoutS": 180})
+
+    def test_lid_test_descends_then_turns_the_servo_like_a_real_order(self):
+        self.open_lid_test()
+        self.assertEqual(self.tracker.state, delivery.DESCENDING)
+        self.assertFalse(self.tracker.claim_release())
+        for _ in range(3):
+            self.frame(at(0.4, marker=0))
+        self.assertEqual(self.tracker.state, delivery.RELEASING)
+        self.assertTrue(self.tracker.claim_release(), "thử nắp không quay servo")
+        self.tracker.release_finished(True, 1)
+        report = self.tracker.due_drop_report()
+        self.assertEqual(report["eventType"], "DROP_PHASE_COMPLETED")
+        self.assertEqual(report["sessionId"], "SESSION-LT")
+        self.assertIsNone(report["orderId"])
+
+        self.tracker.handle_command({"eventType": "LID_CLOSING", "sessionId": "SESSION-LT"})
+        self.assertIsNone(self.tracker.due_drop_report(), "vẫn gửi lại báo cáo sau khi hệ thống đã nhận")
+        self.tracker.handle_command({"eventType": "LID_TEST_DONE", "sessionId": "SESSION-LT"})
+        self.assertEqual(self.tracker.state, delivery.NO_TARGET)
+
+    def test_lid_test_done_clears_the_target_after_a_release_failure(self):
+        self.open_lid_test()
+        self.clock.now += 181
+        self.tracker.tick()
+        self.assertEqual(self.tracker.state, delivery.RELEASE_FAILED)
+        self.assertEqual(self.tracker.due_drop_report()["eventType"], "PARCEL_RELEASE_FAILED")
+        self.tracker.handle_command({"eventType": "LID_CLOSING", "sessionId": "SESSION-LT"})
+        self.tracker.handle_command({"eventType": "LID_TEST_DONE", "sessionId": "SESSION-LT"})
+        self.assertEqual(self.tracker.state, delivery.NO_TARGET, "drone kẹt ở RELEASE_FAILED sau lượt thử nắp")
+        self.assertIsNone(self.tracker.due_drop_report())
+
 
 class ArucoTelemetryTest(unittest.TestCase):
     def test_aruco_group_is_added_only_when_given(self):
