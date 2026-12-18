@@ -3,6 +3,8 @@
 export default {
   // ─── App frame ───
   'app.online': 'Online',
+  'app.offline': 'Offline',
+  'app.cabinetOffline': 'Locker offline',
   'lang.label': 'Language',
 
   // ─── Shared ───
@@ -56,6 +58,16 @@ export default {
   'home.rent.badge': '{n} compartments free',
   'home.rent.badge_one': '{n} compartment free',
   'home.rent.many': 'Many',
+  'home.rent.paused': 'Not taking new orders',
+
+  // ─── Locker not taking new rentals / sends ───
+  'block.title': 'Not taking new orders',
+  'block.offline': 'The kiosk has lost connection to the server. New rentals and sends are paused, please wait a moment.',
+  'block.cabinetOffline': 'The locker is offline, so new rentals and sends are paused. You can still open a compartment with your code.',
+  'block.MAINTENANCE': 'The locker is under maintenance, so new rentals and sends are paused. You can still open a compartment with your code.',
+  'block.INSTALLING': 'The locker is being installed and does not take rentals or sends yet.',
+  'block.NO_TECHNICIAN': 'New rentals and sends are paused (no technician assigned yet). You can still open a compartment with your code.',
+  'block.paused': 'The locker is not taking new rentals or sends. You can still open a compartment with your code.',
 
   // ─── Sign-in ───
   'login.title': 'Sign in',
@@ -109,7 +121,10 @@ export default {
   'boxes.legend.booked': 'Reserved',
   'boxes.legend.yours': 'Yours',
   'boxes.legend.drone': 'Drone',
-  'boxes.legend.fault': 'Fault / maintenance',
+  'boxes.legend.pendingCheck': 'Awaiting tech check',
+  'boxes.legend.outOfService': 'Out of service',
+  'boxes.legend.cleaning': 'Cleaning',
+  'boxes.legend.fault': 'Broken',
   'boxes.picked': 'Selected {box} · {kind}',
   'boxes.selectedGone': 'Box {n} is no longer free. Please choose another box.',
   'boxes.pickHint': 'Tap a {free} compartment to select it',
@@ -121,8 +136,10 @@ export default {
   'boxes.status.free': 'Free',
   'boxes.status.inUse': 'In use',
   'boxes.status.booked': 'Reserved',
-  'boxes.status.fault': 'Fault',
-  'boxes.status.pendingCheck': 'Awaiting check',
+  'boxes.status.fault': 'Broken',
+  'boxes.status.pendingCheck': 'Awaiting tech check',
+  'boxes.status.outOfService': 'Out of service',
+  'boxes.status.cleaning': 'Cleaning',
   'boxes.status.maintenance': 'Maintenance',
   'boxes.status.selected': 'Selected',
 
@@ -140,6 +157,7 @@ export default {
   'manage.rentalOnly': 'Only rental orders can be ended here.',
   'manage.endAsk': 'Have you taken everything and closed the door? Ending the rental returns the compartment to the system.',
   'manage.ended': 'The compartment has been returned. Thank you for using Lock.R!',
+  'manage.gone': 'Your use of compartment {n} just changed (ended or updated elsewhere). The layout has been refreshed.',
   'manage.endedTitle': 'Rental ended',
   'manage.endFail': 'Could not end the rental. Please try again.',
   'manage.extendOnApp': 'Rentals are extended in the Lock.R app — open Locker orders and choose this order.',
@@ -179,6 +197,37 @@ export default {
   'order.noBox': 'No compartment selected',
   'order.createError': 'Could not create the order. Please try again.',
 
+  // ─── Order type + sending to someone else at the kiosk (F2-G16) ───
+  'orderKind.label': 'Order type',
+  'orderKind.rental': 'Rent a box',
+  'orderKind.send': 'Send to someone',
+  'send.title': 'Send a parcel',
+  'send.summary': 'Parcel summary',
+  'send.receiver': 'Recipient',
+  'send.receiverShort': 'the recipient',
+  'send.phone': "Recipient's phone number",
+  'send.phonePlaceholder': 'e.g. 0901234567',
+  'send.phoneRequired': "Enter the recipient's phone number",
+  'send.phoneInvalid': 'Phone numbers have 10 digits and start with 0',
+  'send.email': "Recipient's email",
+  'send.emailPlaceholder': 'e.g. name@gmail.com',
+  'send.emailRequired': "Enter the recipient's email",
+  'send.emailInvalid': "The recipient's email is not valid",
+  'send.name': "Recipient's name",
+  'send.namePlaceholder': 'So the recipient knows the parcel is theirs',
+  'send.receiverHint': 'After you drop the parcel, Lock.R emails the pickup code to this address — it works even if the recipient has no account.',
+  'send.selfError': "The recipient's phone / email is your own account. Sending is for someone else — to keep items for yourself, choose Rent a box.",
+  'send.switchToRental': 'Switch to Rent a box',
+  'send.cellDrone': '{box} is a drone box and only takes drone deliveries. Go back and pick a standard or luggage box.',
+  'send.storage': 'Storage time',
+  'send.feeNote': 'The {fee} sending fee includes {n} hours of storage, counted from when you drop the parcel. Luggage boxes have their own, higher sending fee. Longer storage is charged at the rental rate of the box type you picked (luggage boxes at the luggage rate).',
+  'send.fee': 'Sending fee',
+  'send.notePlaceholder': 'e.g. Fragile, clothes...',
+  'send.codeNote': 'After you drop the parcel, Lock.R emails the pickup code to the recipient. You will not see this code.',
+  'send.submit': 'Create parcel order',
+  'send.dropNote': 'Put the parcel in, close the door, then tap {done}. Lock.R emails the pickup code to the recipient at {email} only after you tap it.',
+  'send.dropDone': 'Lock.R is emailing the pickup code to the recipient at {email}. If they cannot find it, ask them to check Spam / Promotions; you can resend it in the Lock.R app: open the order → "Resend details to recipient".',
+
   // ─── Payment ───
   'pay.err.PAYMENT_METHOD_DISABLED': 'Bank transfer is temporarily unavailable. Please contact support.',
   'pay.err.PAYMENT_METHOD_INVALID': 'Invalid payment method.',
@@ -210,6 +259,9 @@ export default {
   'pay.simulate': 'Simulate payment (test)',
   'pay.recheck': 'Check again',
   'pay.cancelRelease': 'Cancel & release compartment',
+  'pay.canceled': 'The payment time ran out and the order was canceled; the compartment has been released. Do not transfer any more. If you already paid, contact Lock.R support for a refund.',
+  'pay.canceledQr': 'Order canceled',
+  'pay.backHome': 'Back to home',
   'pay.confirmTitle': 'Confirm payment',
   'pay.confirmSub': 'Pay by VietQR transfer to open compartment {box}',
   'pay.orderCode': 'Order code: {code}',
@@ -235,6 +287,10 @@ export default {
   'after.stillTitle': 'Rental still active',
   'after.stillMsg': 'Your rental has not ended. Remember to close the door; your code works until the rental expires. When you take everything, enter the code again and choose "end rental".',
   'after.keepBtn': 'Just take/store items — keep renting',
+  'after.autoHomeRental': 'No action: back to the home screen in {n} seconds — your rental continues.',
+  'after.autoHomeRental_one': 'No action: back to the home screen in {n} second — your rental continues.',
+  'after.autoHomeDrop': 'No action: back to the home screen in {n} seconds — confirm the drop-off later in the app.',
+  'after.autoHomeDrop_one': 'No action: back to the home screen in {n} second — confirm the drop-off later in the app.',
 
   // ─── Report a faulty compartment ───
   'report.title': 'Report a faulty compartment',
@@ -286,6 +342,19 @@ export default {
   'staff.invalidOrExpired': 'Invalid or expired code',
   'staff.netFail': 'Cannot reach the server, so your code was not checked. Please try again.',
 
+  // ─── Pay the overdue fee at the kiosk (F2-G19) ───
+  'overdue.payHere': 'Pay the overdue fee here',
+  'overdue.title': 'Pay the overdue fee',
+  'overdue.preparing': 'Working out the overdue fee...',
+  'overdue.intro': 'The pickup deadline has passed. Scan the VietQR code to pay the overdue surcharge; the box opens as soon as the payment arrives.',
+  'overdue.fee': 'Overdue fee',
+  'overdue.orderCode': 'Order code',
+  'overdue.note': 'Keep this screen open until the box opens. If you leave after paying, your pickup code still opens the box.',
+  'overdue.paidOpening': 'Overdue fee received. Opening the box...',
+  'overdue.failed': 'Could not create the payment code. Please try again.',
+  'overdue.retry': 'Try again',
+  'overdue.back': 'Back to code entry',
+
   // ─── Done screen ───
   'success.home': 'Back to home',
   'success.countdown': 'Closing automatically in {n} seconds',
@@ -294,6 +363,7 @@ export default {
   'success.reportCode': 'Ticket code',
   'success.boxOpened': 'Compartment opened',
   'success.pinHint': 'PIN to reopen the compartment when you collect your items',
+  'success.receiver': 'Recipient',
 
   // ─── Box door left open (F3-G26) ───
   'doorWatch.closeTitle': 'Please close the door of box #{n}',

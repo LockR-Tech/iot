@@ -4,6 +4,8 @@
 export default {
   // ─── Khung ứng dụng ───
   'app.online': 'Online',
+  'app.offline': 'Mất kết nối',
+  'app.cabinetOffline': 'Tủ mất kết nối',
   'lang.label': 'Ngôn ngữ',
 
   // ─── Dùng chung ───
@@ -57,6 +59,16 @@ export default {
   'home.rent.badge': '{n} ô trống sẵn sàng',
   'home.rent.badge_one': '{n} ô trống sẵn sàng',
   'home.rent.many': 'Nhiều',
+  'home.rent.paused': 'Tạm ngưng nhận đơn',
+
+  // ─── Tủ không nhận thuê / gửi mới (theo dữ liệu tủ tải mỗi 3 giây) ───
+  'block.title': 'Tạm chưa nhận đơn mới',
+  'block.offline': 'Kiosk đang mất kết nối máy chủ. Tạm chưa nhận thuê / gửi mới, vui lòng chờ trong giây lát.',
+  'block.cabinetOffline': 'Tủ đang mất kết nối nên tạm chưa nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
+  'block.MAINTENANCE': 'Tủ đang bảo trì nên tạm chưa nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
+  'block.INSTALLING': 'Tủ đang được lắp đặt, chưa nhận thuê / gửi.',
+  'block.NO_TECHNICIAN': 'Tủ tạm chưa nhận thuê / gửi mới (chưa có kỹ thuật viên phụ trách). Bạn vẫn mở được ô bằng mã.',
+  'block.paused': 'Tủ tạm ngưng nhận thuê / gửi mới. Bạn vẫn mở được ô bằng mã.',
 
   // ─── Đăng nhập ───
   'login.title': 'Nhập thông tin',
@@ -110,7 +122,10 @@ export default {
   'boxes.legend.booked': 'Đã đặt',
   'boxes.legend.yours': 'Ô của bạn',
   'boxes.legend.drone': 'Drone',
-  'boxes.legend.fault': 'Lỗi / bảo trì',
+  'boxes.legend.pendingCheck': 'Chờ KTV kiểm tra',
+  'boxes.legend.outOfService': 'Ngưng dùng',
+  'boxes.legend.cleaning': 'Đang vệ sinh',
+  'boxes.legend.fault': 'Hỏng',
   'boxes.picked': 'Đã chọn {box} · {kind}',
   'boxes.selectedGone': 'Ô {n} vừa không còn trống. Vui lòng chọn ô khác.',
   'boxes.pickHint': 'Chạm vào một ô {free} bên cạnh để chọn',
@@ -122,8 +137,10 @@ export default {
   'boxes.status.free': 'Trống',
   'boxes.status.inUse': 'Đang dùng',
   'boxes.status.booked': 'Đã đặt',
-  'boxes.status.fault': 'Lỗi',
-  'boxes.status.pendingCheck': 'Chờ kiểm tra',
+  'boxes.status.fault': 'Hỏng',
+  'boxes.status.pendingCheck': 'Chờ KTV kiểm tra',
+  'boxes.status.outOfService': 'Ngưng dùng',
+  'boxes.status.cleaning': 'Đang vệ sinh',
   'boxes.status.maintenance': 'Bảo trì',
   'boxes.status.selected': 'Đang chọn',
 
@@ -141,6 +158,7 @@ export default {
   'manage.rentalOnly': 'Chỉ đơn thuê ô mới kết thúc được tại đây.',
   'manage.endAsk': 'Bạn đã lấy hết đồ và đóng cửa ô? Kết thúc thuê sẽ trả ô lại cho hệ thống.',
   'manage.ended': 'Ô đã được trả lại. Cảm ơn bạn đã dùng Lock.R!',
+  'manage.gone': 'Lượt dùng ô {n} vừa thay đổi (đã kết thúc hoặc cập nhật ở nơi khác). Sơ đồ đã được làm mới.',
   'manage.endedTitle': 'Đã kết thúc thuê',
   'manage.endFail': 'Không kết thúc thuê được, vui lòng thử lại.',
   'manage.extendOnApp': 'Gia hạn thuê hiện thực hiện trên app Lock.R — mở mục Đơn tủ, chọn đơn này.',
@@ -180,6 +198,37 @@ export default {
   'order.noBox': 'Chưa chọn ô tủ',
   'order.createError': 'Lỗi tạo đơn hàng. Vui lòng thử lại.',
 
+  // ─── Loại đơn + gửi hàng cho người khác tại kiosk (F2-G16) ───
+  'orderKind.label': 'Loại đơn',
+  'orderKind.rental': 'Thuê ô cất đồ',
+  'orderKind.send': 'Gửi hàng cho người khác',
+  'send.title': 'Thông tin gửi hàng',
+  'send.summary': 'Tóm tắt đơn gửi',
+  'send.receiver': 'Người nhận',
+  'send.receiverShort': 'người nhận',
+  'send.phone': 'Số điện thoại người nhận',
+  'send.phonePlaceholder': 'Ví dụ: 0901234567',
+  'send.phoneRequired': 'Nhập số điện thoại người nhận',
+  'send.phoneInvalid': 'Số điện thoại gồm 10 số, bắt đầu bằng 0',
+  'send.email': 'Email người nhận',
+  'send.emailPlaceholder': 'Ví dụ: ten@gmail.com',
+  'send.emailRequired': 'Nhập email người nhận',
+  'send.emailInvalid': 'Email người nhận không hợp lệ',
+  'send.name': 'Tên người nhận',
+  'send.namePlaceholder': 'Để người nhận biết kiện của mình',
+  'send.receiverHint': 'Lock.R gửi mã lấy hàng cho người nhận qua email này sau khi bạn bỏ hàng — người nhận chưa có tài khoản vẫn nhận được.',
+  'send.selfError': 'Số điện thoại / email người nhận là tài khoản của chính bạn. Gửi hàng là gửi cho người khác — muốn giữ đồ cho mình, hãy chọn Thuê ô cất đồ.',
+  'send.switchToRental': 'Chuyển sang Thuê ô',
+  'send.cellDrone': '{box} là ô drone, chỉ nhận hàng drone giao. Bấm quay lại để chọn ô tiêu chuẩn hoặc ô vali.',
+  'send.storage': 'Thời gian giữ hàng',
+  'send.feeNote': 'Phí gửi {fee} đã gồm {n} giờ giữ hàng, tính từ lúc bạn bỏ hàng. Ô vali có phí gửi riêng, đắt hơn ô thường. Giữ lâu hơn tính thêm theo giá thuê của loại ô bạn chọn (ô vali theo giá ô vali).',
+  'send.fee': 'Phí gửi hàng',
+  'send.notePlaceholder': 'Ví dụ: Hàng dễ vỡ, quần áo...',
+  'send.codeNote': 'Sau khi bạn bỏ hàng, Lock.R gửi mã lấy hàng cho người nhận qua email. Bạn không xem được mã này.',
+  'send.submit': 'Tạo đơn gửi hàng',
+  'send.dropNote': 'Bỏ hàng vào ô, đóng cửa rồi bấm {done}. Chỉ khi bạn bấm nút này, Lock.R mới gửi mã lấy hàng tới email người nhận {email}.',
+  'send.dropDone': 'Lock.R đang gửi mã lấy hàng tới email người nhận {email}. Người nhận chưa thấy thư thì nhắc họ xem mục Spam / Quảng cáo; bạn gửi lại được trong app Lock.R: mở đơn → "Gửi lại thông tin cho người nhận".',
+
   // ─── Thanh toán ───
   'pay.err.PAYMENT_METHOD_DISABLED': 'Thanh toán chuyển khoản đang tạm tắt. Vui lòng liên hệ hỗ trợ.',
   'pay.err.PAYMENT_METHOD_INVALID': 'Phương thức thanh toán không hợp lệ.',
@@ -211,6 +260,9 @@ export default {
   'pay.simulate': 'Giả lập thanh toán (test)',
   'pay.recheck': 'Kiểm tra lại',
   'pay.cancelRelease': 'Huỷ & Trả lại ô tủ',
+  'pay.canceled': 'Đơn đã quá hạn thanh toán và được huỷ, ô tủ đã trả lại. Đừng chuyển khoản nữa. Nếu bạn đã lỡ chuyển, liên hệ hỗ trợ Lock.R để được hoàn tiền.',
+  'pay.canceledQr': 'Đơn đã huỷ',
+  'pay.backHome': 'Về màn hình chính',
   'pay.confirmTitle': 'Xác nhận thanh toán',
   'pay.confirmSub': 'Chuyển khoản VietQR để mở ô tủ {box}',
   'pay.orderCode': 'Mã đơn: {code}',
@@ -236,6 +288,10 @@ export default {
   'after.stillTitle': 'Vẫn đang thuê ô',
   'after.stillMsg': 'Đơn thuê chưa kết thúc. Nhớ đóng cửa ô; mã mở ô vẫn dùng được tới khi hết hạn thuê. Khi lấy hết đồ, nhập lại mã và chọn "kết thúc thuê".',
   'after.keepBtn': 'Chỉ lấy/cất đồ — tiếp tục thuê',
+  'after.autoHomeRental': 'Không bấm gì thì tự về màn hình chính sau {n} giây — đơn vẫn đang thuê.',
+  'after.autoHomeRental_one': 'Không bấm gì thì tự về màn hình chính sau {n} giây — đơn vẫn đang thuê.',
+  'after.autoHomeDrop': 'Không bấm gì thì tự về màn hình chính sau {n} giây — xác nhận bỏ hàng sau trên ứng dụng.',
+  'after.autoHomeDrop_one': 'Không bấm gì thì tự về màn hình chính sau {n} giây — xác nhận bỏ hàng sau trên ứng dụng.',
 
   // ─── Báo ô tủ hư ───
   'report.title': 'Báo ô tủ hư',
@@ -287,6 +343,19 @@ export default {
   'staff.invalidOrExpired': 'Mã không hợp lệ hoặc đã hết hạn',
   'staff.netFail': 'Không kết nối được máy chủ, chưa kiểm tra được mã. Vui lòng thử lại.',
 
+  // ─── Trả phí quá hạn tại kiosk (F2-G19) ───
+  'overdue.payHere': 'Trả phí quá hạn ngay tại đây',
+  'overdue.title': 'Trả phí quá hạn',
+  'overdue.preparing': 'Đang tính phí quá hạn...',
+  'overdue.intro': 'Đơn đã quá hạn lấy hàng. Quét mã VietQR để trả phụ phí quá hạn, tủ tự mở ô khi nhận được tiền.',
+  'overdue.fee': 'Phí quá hạn',
+  'overdue.orderCode': 'Mã đơn',
+  'overdue.note': 'Giữ màn hình này tới khi ô mở. Nếu bạn rời đi sau khi trả, mã lấy hàng vẫn mở được ô.',
+  'overdue.paidOpening': 'Đã nhận phí quá hạn. Đang mở ô...',
+  'overdue.failed': 'Chưa tạo được mã thanh toán. Vui lòng thử lại.',
+  'overdue.retry': 'Thử lại',
+  'overdue.back': 'Quay lại nhập mã',
+
   // ─── Màn hoàn tất ───
   'success.home': 'Về trang chủ',
   'success.countdown': 'Tự động đóng sau {n} giây',
@@ -295,6 +364,7 @@ export default {
   'success.reportCode': 'Mã phiếu sự cố',
   'success.boxOpened': 'Ô tủ đã mở',
   'success.pinHint': 'Mã PIN để mở lại tủ khi nhận đồ',
+  'success.receiver': 'Người nhận',
 
   // ─── Cửa ô quên đóng (F3-G26) ───
   'doorWatch.closeTitle': 'Vui lòng đóng cửa ô #{n}',

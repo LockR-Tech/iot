@@ -11,7 +11,8 @@ SCHEMA_VERSION = 1
 GROUP_FIELDS = {
     "position": ("lat", "lng", "relativeAltM", "headingDeg"),
     "gps": ("fixType", "satellites"),
-    "battery": ("percent", "voltageV", "currentA"),
+    # percentSource: AUTOPILOT | VOLTAGE_ESTIMATE (Pi ước tính theo điện áp, F1-G25) | null.
+    "battery": ("percent", "percentSource", "voltageV", "currentA"),
     "velocity": ("groundSpeedMs", "climbMs"),
     "flight": ("mode", "armed", "systemStatus"),
     "landed": ("landedState",),
@@ -86,4 +87,6 @@ def build_payload(
         group["stale"] = age_ms is None or age_ms > stale_after_s * 1000
         payload[name] = group
     payload["warnings"] = snapshot["warnings"]
+    if snapshot.get("blackbox"):
+        payload["blackbox"] = snapshot["blackbox"]
     return payload

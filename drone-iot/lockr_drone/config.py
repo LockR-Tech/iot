@@ -61,8 +61,10 @@ class Settings:
     delivery_max_requests: int = 3            # số lần gửi MARKER_DETECTED tối đa mỗi lần tiếp cận
     delivery_lid_timeout_s: float = 180.0     # chờ tủ báo nắp đã mở sau khi backend đã gửi lệnh
     target_poll_s: float = 10.0               # chưa có nhiệm vụ: hỏi backend mỗi chừng này giây
+    # ─── Pin (F1-G25, xem battery.py) ───
+    battery_cells: int = 4                    # số cell LiPo nối tiếp (S550-07: 4S = 16,8 V đầy, 14,0 V cạn)
     # ─── Servo nhả hàng (xem release.py; đấu nối ở servo.py) ───
-    servo_release_enabled: bool = False       # tắt ⇒ đơn DEMO giả lập nhả hàng như trước, giao thật báo lỗi
+    servo_release_enabled: bool = False      # tắt ⇒ đơn DEMO giả lập nhả hàng như trước, giao thật báo lỗi
     servo_gpio_pin: int = 18                  # BCM; 18 = chân vật lý 12
     servo_open_angle: float = 180.0           # góc mở chốt thả kiện (mở hết hành trình)
     servo_lock_angle: float = 0.0             # góc khoá chốt giữ kiện
@@ -81,6 +83,15 @@ class Settings:
     camera_tunnel_width: int = 480
     camera_tunnel_height: int = 360
     camera_tunnel_jpeg_quality: int = 48
+    # ─── Hộp đen chuyến bay (F1-G29, xem blackbox.py / flight_log_uploader.py) ───
+    blackbox_enabled: bool = True
+    blackbox_dir: str = ""                    # trống ⇒ thư mục blackbox/ cạnh main.py
+    blackbox_rate_hz: float = 5.0             # tần suất xin ATTITUDE / vị trí / tốc độ cho hộp đen
+    blackbox_upload_url: str = "https://api.locker-drone.tech/api/drone-flight-logs"
+    blackbox_keep_days: float = 30.0          # bản đã tải lên máy chủ giữ trên Pi chừng này ngày
+    blackbox_max_disk_mb: float = 2048.0      # trần dung lượng cho bản đã tải / bị từ chối
+    blackbox_pre_roll_s: float = 30.0         # ghi kèm chừng này giây trước lúc arm
+    blackbox_post_roll_s: float = 10.0        # ghi thêm chừng này giây sau khi disarm rồi mới đóng phiên
 
     @staticmethod
     def from_env() -> "Settings":
@@ -110,6 +121,7 @@ class Settings:
             delivery_max_requests=int(os.getenv("DELIVERY_MAX_REQUESTS", 3)),
             delivery_lid_timeout_s=_float("DELIVERY_LID_TIMEOUT_S", 180),
             target_poll_s=_float("TARGET_POLL_S", 10),
+            battery_cells=int(os.getenv("BATTERY_CELLS", 4)),
             servo_release_enabled=_bool("SERVO_RELEASE_ENABLED", False),
             servo_gpio_pin=int(os.getenv("SERVO_GPIO_PIN", 18)),
             servo_open_angle=_float("SERVO_OPEN_ANGLE", 180),
@@ -128,6 +140,15 @@ class Settings:
             camera_tunnel_width=int(os.getenv("CAMERA_TUNNEL_WIDTH", 480)),
             camera_tunnel_height=int(os.getenv("CAMERA_TUNNEL_HEIGHT", 360)),
             camera_tunnel_jpeg_quality=max(25, min(90, int(os.getenv("CAMERA_TUNNEL_JPEG_QUALITY", 48)))),
+            blackbox_enabled=_bool("BLACKBOX_ENABLED", True),
+            blackbox_dir=os.getenv("BLACKBOX_DIR", "").strip(),
+            blackbox_rate_hz=_float("BLACKBOX_RATE_HZ", 5),
+            blackbox_upload_url=os.getenv(
+                "BLACKBOX_UPLOAD_URL", "https://api.locker-drone.tech/api/drone-flight-logs").strip(),
+            blackbox_keep_days=_float("BLACKBOX_KEEP_DAYS", 30),
+            blackbox_max_disk_mb=_float("BLACKBOX_MAX_DISK_MB", 2048),
+            blackbox_pre_roll_s=_float("BLACKBOX_PRE_ROLL_S", 30),
+            blackbox_post_roll_s=_float("BLACKBOX_POST_ROLL_S", 10),
         )
 
     @property
@@ -157,6 +178,17 @@ class Settings:
             problems.append("CAMERA_PUBLIC_URL phải là https://…")
         if self.camera_tunnel not in ("off", "quick"):
             problems.append("CAMERA_TUNNEL chỉ nhận off hoặc quick")
+        if self.blackbox_enabled:
+            if not 1 <= self.blackbox_rate_hz <= 50:
+                problems.append("BLACKBOX_RATE_HZ phải trong 1..50")
+            url = self.blackbox_upload_url
+            if url and not (url.startswith("https://") or url.startswith("http://localhost")
+                            or url.startswith("http://127.0.0.1")):
+                problems.append("BLACKBOX_UPLOAD_URL phải là https://… (http chỉ cho localhost khi thử)")
+            if self.blackbox_pre_roll_s < 0 or self.blackbox_post_roll_s < 0:
+                problems.append("BLACKBOX_PRE_ROLL_S / BLACKBOX_POST_ROLL_S không được âm")
+        if not 1 <= self.battery_cells <= 12:
+            problems.append("BATTERY_CELLS phải trong 1..12 (pin 4S thì đặt 4)")
         if self.servo_release_enabled:
             for name, angle in (("SERVO_OPEN_ANGLE", self.servo_open_angle), ("SERVO_LOCK_ANGLE", self.servo_lock_angle)):
                 if not 0 <= angle <= 180:

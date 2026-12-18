@@ -9,7 +9,8 @@ commands after it receives a SETUP_LOCKERS handshake on
 `iot/{macAddress}/command/setup` -- nothing in the backend sends that
 handshake today, and even with SIMULATION=true it would still wait for it.
 This script skips that handshake entirely: it subscribes to every
-cabinet's open command directly and replies as if a cabinet were wired up.
+cabinet's open command directly and, for the cabinets listed in SIM_CABINETS
+only, replies as if a cabinet were wired up.
 
 What it talks to: `iot-service` (`LockerMqttService.sendUnlockCommandAsync`)
 publishes to `cabinet/{lockerId}/command/open` with body
@@ -37,9 +38,9 @@ The real controller replies and then exits so systemd restarts `lockr-controller
 script only replies ACCEPTED (FAILED with SIM_FORCE_FAIL) and keeps running.
 
 Usage:
-    uv run python simulate_demo_cabinet.py
-    SIM_FORCE_FAIL=true uv run python simulate_demo_cabinet.py   # test the failure path
-    SIM_DELAY_SECONDS=3 uv run python simulate_demo_cabinet.py   # slower "door" for demos
+    SIM_CABINETS=5 uv run python simulate_demo_cabinet.py
+    SIM_CABINETS=5 SIM_FORCE_FAIL=true uv run python simulate_demo_cabinet.py   # test the failure path
+    SIM_CABINETS=5 SIM_DELAY_SECONDS=3 uv run python simulate_demo_cabinet.py   # slower "door" for demos
 
 Env (only used by this script, independent of config/settings.py so it
 defaults to the SAME broker iot-service defaults to when nothing is
@@ -50,14 +51,19 @@ configured):
     MQTT_USERNAME / MQTT_PASSWORD   account on the private broker (never sent without TLS)
     SIM_DELAY_SECONDS  simulated door latency before replying (default 1.5)
     SIM_FORCE_FAIL     "true" to always reply FAILED (open and restart), for testing the error path
-    SIM_HEARTBEAT_SECONDS    how often to heartbeat known cabinets (default 30)
-    SIM_HEARTBEAT_CABINETS   comma-separated cabinet/locker ids to mark ONLINE
-                             up-front, e.g. "2,3" (otherwise learned from traffic)
+    SIM_HEARTBEAT_SECONDS    how often to heartbeat the simulated cabinets (default 30)
+    SIM_CABINETS             REQUIRED: comma-separated cabinet/locker ids this sim stands in
+                             for, e.g. "2,3". Commands for any other cabinet are ignored, so the
+                             sim never answers for a cabinet run by a real Pi or the kiosk test
+                             station on the same broker. SIM_HEARTBEAT_CABINETS is the old name.
+
+Cabinets with a controller assigned by admin (a Pi or the kiosk test station) only accept
+door status and command results carrying that controller's MAC, so this sim has no effect
+on them; use it for cabinets without an assigned controller (local backend).
 
 Device health (GAP 3): iot-service records `cabinet/{id}/heartbeat` for the
 device-health dashboard (`GET /api/manage/iot/device-status`). Nothing was
-publishing one, so this sim now heartbeats every cabinet it knows about (seeded
-via SIM_HEARTBEAT_CABINETS and/or learned from open/sync traffic).
+publishing one, so this sim heartbeats every cabinet listed in SIM_CABINETS.
 """
 
 import json
@@ -91,13 +97,13 @@ SIM_DOOR_CLOSE_SECONDS = float(os.getenv("SIM_DOOR_CLOSE_SECONDS", "4"))
 # Device health (GAP 3): iot-service's `LockerMqttService` already subscribes to
 # `cabinet/{id}/heartbeat` and records last-seen for the device-health dashboard
 # (`GET /api/manage/iot/device-status`), but nothing was ever publishing one, so
-# the dashboard stayed empty. This sim now periodically heartbeats every cabinet
-# it knows about. Cabinets are learned from any traffic (open/sync command for
-# `cabinet/{id}/...`) and/or seeded up-front via SIM_HEARTBEAT_CABINETS so a
-# device can show ONLINE before the first command arrives.
+# the dashboard stayed empty. This sim periodically heartbeats the cabinets listed
+# in SIM_CABINETS (and only answers commands for those).
 SIM_HEARTBEAT_SECONDS = float(os.getenv("SIM_HEARTBEAT_SECONDS", "30"))
-SIM_HEARTBEAT_CABINETS = [
-    c.strip() for c in os.getenv("SIM_HEARTBEAT_CABINETS", "").split(",") if c.strip()
+SIM_CABINETS = [
+    c.strip()
+    for c in (os.getenv("SIM_CABINETS") or os.getenv("SIM_HEARTBEAT_CABINETS") or "").split(",")
+    if c.strip()
 ]
 _known_cabinets: set[str] = set()
 _known_lock = threading.Lock()
@@ -268,7 +274,8 @@ def _on_message(client, userdata, msg):
     if len(parts) < 2:
         return
     locker_id = parts[1]
-    # Any traffic for this cabinet means it's alive — start heartbeating it.
+    if locker_id not in SIM_CABINETS:
+        return  # not ours: a real Pi or the kiosk test station answers for that cabinet
     _learn_cabinet(client, locker_id)
     try:
         data = json.loads(msg.payload.decode())
@@ -315,17 +322,19 @@ def _on_message(client, userdata, msg):
 def main():
     broker = _resolve_broker()
     host, port = broker["host"], broker["port"]
+    if not SIM_CABINETS:
+        raise SystemExit(
+            "Set SIM_CABINETS to the cabinet ids to simulate, e.g. SIM_CABINETS=2,3.\n"
+            "The simulator only answers the cabinets you list, so it never replies on behalf of a\n"
+            "real Pi or the kiosk test station that shares the broker.")
     with _known_lock:
-        _known_cabinets.update(SIM_HEARTBEAT_CABINETS)
+        _known_cabinets.update(SIM_CABINETS)
     print("=" * 60)
     print("  Demo cabinet simulator (no hardware required)")
     print(f"  Broker: {host}:{port} ({broker['transport']}{', TLS' if broker['tls'] else ''})")
     print(f"  Reply delay: {SIM_DELAY_SECONDS}s, force fail: {SIM_FORCE_FAIL}")
     print(f"  Heartbeat: every {SIM_HEARTBEAT_SECONDS}s for known cabinets")
-    if SIM_HEARTBEAT_CABINETS:
-        print(f"  Seeded cabinets (ONLINE on connect): {', '.join(SIM_HEARTBEAT_CABINETS)}")
-    else:
-        print("  Cabinets learned from traffic (set SIM_HEARTBEAT_CABINETS=2,3 to pre-seed)")
+    print(f"  Simulated cabinets (others are ignored): {', '.join(SIM_CABINETS)}")
     print("  This stands in for the real cabinet runtime (main.py) until")
     print("  Raspberry Pi/Arduino hardware + the setup handshake are ready.")
     print("=" * 60)

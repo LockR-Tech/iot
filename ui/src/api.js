@@ -72,6 +72,7 @@ export const getAllLockers     = (token)              => be('GET', '/api/lockers
 export const getLockerLayout   = (lockerId)           => be('GET', `/api/lockers/${lockerId}/layout`);
 export const getAvailableBoxes = (lockerId, token)    => be('GET', `/api/lockers/${lockerId}/boxes/available`, null, token);
 export const getAllBoxes        = (lockerId, token)    => be('GET', `/api/lockers/${lockerId}/boxes`, null, token);
+export const lockerEventsUrl    = (lockerId)           => `${BACKEND}/api/notifications/public/lockers/${encodeURIComponent(lockerId)}/events`;
 // Báo sự cố tủ / ô (cùng endpoint app mobile dùng): { title, description, boxId? }. Cần đăng nhập —
 // server ghi người báo từ JWT; khách báo thì ô chuyển PENDING_CHECK chờ KTV kiểm tra.
 export const reportLocker      = (token, lockerId, data) => be('POST', `/api/lockers/${lockerId}/report`, data, token);
@@ -80,6 +81,10 @@ export const reportLocker      = (token, lockerId, data) => be('POST', `/api/loc
 // createRentalOrder: dùng endpoint /api/orders/rental — gateway gắn X-User-Id từ JWT
 // → đơn hàng sẽ được liên kết đúng với user, hiển thị trong mobile app
 export const createRentalOrder = (token, data)        => be('POST', '/api/orders/rental', data, token);
+// Đơn gửi hàng cho người khác (cùng endpoint app mobile): { lockerId, boxId, receiverPhone, receiverEmail,
+// receiverName?, note?, promotionCode?, storageHours? }. Server tự tính tiền, từ chối gửi cho chính mình
+// (SEND_TO_SELF); mã trả về lúc tạo là mã BỎ HÀNG một lần, mã lấy hàng chỉ gửi cho người nhận sau khi bỏ hàng.
+export const createSendOrder   = (token, data)        => be('POST', '/api/orders/send', data, token);
 export const confirmOrder      = (token, orderId)     => be('PUT', `/api/orders/${orderId}/confirm`, null, token);
 export const getOrderStatus    = (orderId, token)     => be('GET', `/api/orders/${orderId}/status`, null, token);
 export const getMyOrders       = (token)              => be('GET', '/api/orders/my-orders', null, token);
@@ -101,6 +106,10 @@ export const unlockWithCode    = (lockerId, accessCode)         => be('POST', '/
 // backend chỉ nhận khi ô của đơn vừa được mở thành công).
 export const confirmDropWithCode = (lockerId, accessCode)       => be('POST', '/api/iot/confirm-drop-with-code', { lockerId, code: accessCode });
 export const endRentalWithCode   = (lockerId, accessCode)       => be('POST', '/api/iot/end-rental-with-code', { lockerId, code: accessCode });
+// F2-G19 — trả phí quá hạn tại kiosk bằng chính mã lấy hàng (không đăng nhập; số tiền do máy chủ tính từ đơn).
+export const overdueFeeCheckout  = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/checkout', { lockerId, code: accessCode });
+export const overdueFeeStatus    = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/status', { lockerId, code: accessCode });
+export const overdueFeeSimulate  = (lockerId, accessCode)       => be('POST', '/api/iot/overdue-fee/simulate', { lockerId, code: accessCode });
 // Người thuê đã đăng nhập trên kiosk kết thúc lượt thuê.
 export const endRental         = (token, orderId)     => be('POST', `/api/orders/${orderId}/pickup-storage`, null, token);
 export const pickupOrder       = (orderId, token)     => be('POST', '/api/iot/pickup', { orderId }, token);

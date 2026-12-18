@@ -45,7 +45,8 @@ SETUP_CMD = {
         {"boxId": 42, "slotIndex": 2, "row": 3, "column": 0, "label": "3"},
     ],
 }
-RESULT_KEYS = {"commandId", "boxId", "slotIndex", "status", "hwState", "errorCode", "errorMessage", "timestamp"}
+RESULT_KEYS = {"commandId", "boxId", "slotIndex", "status", "hwState", "errorCode", "errorMessage", "timestamp",
+               "macAddress"}
 
 
 class FakeMqtt:
@@ -152,6 +153,7 @@ class PiContractTest(unittest.TestCase):
         self.assertEqual(result["status"], "SUCCESS")
         self.assertEqual((result["boxId"], result["slotIndex"], result["hwState"]), (12, 3, "OPEN"))
         self.assertIsNone(result["errorCode"])
+        self.assertEqual(result["macAddress"], MAC)         # backend chỉ nhận kết quả từ Pi đã gán cho tủ
 
     def test_door_stays_closed_is_jammed_unless_sensor_not_required(self):
         self.send("cabinet/1/command/open", OPEN_CMD)
@@ -198,7 +200,7 @@ class PiContractTest(unittest.TestCase):
         self.send("cabinet/1/command/restart", RESTART_CMD)
 
         (result,) = self.mqtt.on("cabinet/1/command/restart/result")
-        self.assertEqual(result, {"commandId": "r-1", "status": "ACCEPTED"})
+        self.assertEqual(result, {"commandId": "r-1", "status": "ACCEPTED", "macAddress": MAC})
         ((code, published_before_exit),) = self.exits
         self.assertNotEqual(code, 0, "mã 0 thì systemd Restart=on-failure không chạy lại dịch vụ")
         self.assertIn(("cabinet/1/command/restart/result", result), published_before_exit)
@@ -256,6 +258,7 @@ class PiContractTest(unittest.TestCase):
         self.assertEqual(status["slotIndex"], 3)
         self.assertEqual(status["boxId"], 12)
         self.assertEqual((status["hwState"], status["doorOpen"]), ("OPEN", True))
+        self.assertEqual(status["macAddress"], MAC)         # backend bỏ trạng thái cửa không khớp MAC đã gán
         self.assertFalse([t for t in self.mqtt.topics() if "/command/" in t and not t.endswith("/result")],
                          "Pi không được tự gửi lệnh vào topic lệnh")
 
@@ -335,7 +338,12 @@ class PiContractTest(unittest.TestCase):
 
 
 class SimulatorContractTest(unittest.TestCase):
-    """simulate_demo_cabinet.py trả lời lệnh restart như tủ thật nhưng không thoát."""
+    """simulate_demo_cabinet.py trả lời lệnh restart như tủ thật nhưng không thoát — chỉ cho tủ trong SIM_CABINETS."""
+
+    def setUp(self):
+        patcher = mock.patch.object(simulate_demo_cabinet, "SIM_CABINETS", ["7"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def deliver(self, topic, payload):
         client = mock.MagicMock()
@@ -354,6 +362,12 @@ class SimulatorContractTest(unittest.TestCase):
         result = sent["cabinet/7/command/restart/result"]
         self.assertEqual((result["commandId"], result["status"]), ("r-1", "FAILED"))
         self.assertTrue(result["errorMessage"])
+
+    def test_ignores_cabinets_not_listed(self):
+        """Không trả lời / không heartbeat thay tủ khác (Pi thật, trạm thử kiosk ảo) trên cùng broker."""
+        sent = self.deliver("cabinet/800002/command/open", OPEN_CMD)
+        self.assertEqual(sent, {})
+        self.assertNotIn("800002", simulate_demo_cabinet._known_cabinets)
 
 
 class MqttWrapperTest(unittest.TestCase):

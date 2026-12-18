@@ -1,0 +1,4 @@
+# Script chạy trên Pi: công cụ Windows gửi qua `ssh ... bash -s` — giữ LF kể cả khi clone trên Windows
+*.sh text eol=lf
+# Bấm đúp trên Windows
+*.cmd text eol=crlf

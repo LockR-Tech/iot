@@ -7,6 +7,7 @@ import MaintenanceScreen from './screens/MaintenanceScreen';
 import VirtualKeyboard from './components/VirtualKeyboard';
 import * as api from './api';
 import { useT } from './i18n/LangContext.jsx';
+import { useConnection } from './connection.js';
 
 const SETUP_POLL_MS = 5000;
 const DISPLAY_POLL_MS = 3000;
@@ -89,6 +90,10 @@ export default function App() {
   const { t, lang, locale, setLang } = useT();
   const [showing, setShowing] = useState('customer');
   const { display, homeKey } = useKioskDisplay(showing, setLang);
+  // Nhãn kết nối theo dữ liệu thật: không tải được tủ từ máy chủ ⇒ "Mất kết nối"; máy chủ báo bộ điều khiển
+  // của tủ mất tín hiệu ⇒ "Tủ mất kết nối"; còn lại (kể cả lúc chưa biết) ⇒ "Online".
+  const conn = useConnection();
+  const connKey = conn.server === false ? 'app.offline' : conn.cabinet === false ? 'app.cabinetOffline' : 'app.online';
   // Pi chưa gán tủ thì luôn hiện mã QR gán (admin chưa điều khiển được tủ nào qua Pi này).
   const screen = configured === false ? 'setup'
     : display.mode === 'status' || display.mode === 'maintenance' ? display.mode : 'customer';
@@ -111,8 +116,8 @@ export default function App() {
           <Monitor size={18} /> Lock.R IoT
         </div>
         <div className="top-bar-status">
-          <div className="status-pill online">
-            <div className="dot green"></div> {t('app.online')}
+          <div className={`status-pill ${connKey === 'app.online' ? 'online' : 'offline'}`} data-conn={connKey}>
+            <div className={`dot ${connKey === 'app.online' ? 'green' : 'red'}`}></div> {t(connKey)}
           </div>
           <div className="top-bar-clock">
             {timeStr} • {dateStr}
