@@ -89,7 +89,7 @@ Giống hộp đen máy bay: ghi **ngay trên drone**, không cần mạng. Mỗ
 | File (trong phiên) | Nội dung |
 |---|---|
 | `flight.tlog` | mọi bản tin MAVLink từ Pixhawk, nguyên byte + mốc thời gian (định dạng .tlog chuẩn) — mở bằng Mission Planner hoặc [UAV Log Viewer](https://plot.ardupilot.org) |
-| `events.jsonl` | arm/disarm, đổi chế độ, cất/hạ cánh, GPS mất/có lại, pin dưới 30/20/10 %, cảnh báo autopilot (STATUSTEXT), nghiêng > 60°, mất/có lại autopilot, mất/có lại MQTT, nhận/bỏ nhiệm vụ, trạng thái giao hàng, servo nhả hàng |
+| `events.jsonl` | arm/disarm, đổi chế độ, cất/hạ cánh, GPS mất/có lại, pin dưới 30/20/10 %, cảnh báo autopilot (STATUSTEXT), nghiêng > 60°, mất/có lại autopilot, mất/có lại MQTT, nhận/bỏ nhiệm vụ, trạng thái giao hàng (kèm độ cao tới mã ArUco), chờ / đạt độ cao nhả hàng, servo nhả hàng |
 | `track.jsonl` | đường bay rút gọn mỗi giây một điểm để vẽ lại trên bản đồ |
 | `manifest.json` | tóm tắt (thời gian bay, quãng đường, độ cao / tốc độ lớn nhất, pin đầu–cuối–thấp nhất, nghiêng lớn nhất, chế độ đã dùng, số cảnh báo) + SHA-256 từng file |
 
@@ -115,14 +115,16 @@ mới gửi lệnh mở **nắp trượt** — không phải lệnh mở cửa �
 | Camera thấy đúng mã ổn định | `lockr/drone/delivery/events` | `MARKER_DETECTED: missionId, orderId, lockerId, compartmentId, arucoMarkerId, sessionId, stableFrames, stableSeconds, distanceM` |
 | Backend → tủ | `cabinet/{lockerId}/command/open` (QoS 1, **không retained**) | `commandId, boxId, lid: true, action: OPEN, source: DRONE_DELIVERY, issuedAt, expiresAt` |
 | Tủ trả lời (2 lần) | `cabinet/{lockerId}/command/open/result` | `ACCEPTED, hwState=MOVING` → `SUCCESS/FAILED, hwState, errorCode, lidConfirmation` |
-| Backend → Pi | `lockr/drone/delivery/commands` | `MARKER_VALIDATED` → `LID_OPENING` → `LID_OPENED (lidConfirmation, parcelRelease, dropSimulationSeconds chỉ đơn DEMO)` hoặc `LID_OPEN_FAILED` / `MARKER_REJECTED` / `SAFETY_ABORT` |
-| Pi nhả hàng xong | `lockr/drone/delivery/events` | `DROP_PHASE_COMPLETED: sessionId, releaseMethod (SERVO \| SIMULATION), releaseAttempts` |
-| Servo không nhả được | `lockr/drone/delivery/events` | `PARCEL_RELEASE_FAILED: sessionId, errorCode (SERVO_ERROR \| SERVO_TIMEOUT \| SERVO_DISABLED), errorMessage` |
+| Backend → Pi | `lockr/drone/delivery/commands` | `MARKER_VALIDATED` → `LID_OPENING` → `LID_OPENED (lidConfirmation, parcelRelease, releaseMaxHeightM, dropSimulationSeconds chỉ đơn DEMO)` hoặc `LID_OPEN_FAILED` / `MARKER_REJECTED` / `SAFETY_ABORT` |
+| Pi chờ hạ độ cao (chỉ ghi nhật ký) | `lockr/drone/delivery/events` | `RELEASE_HEIGHT_WAITING: sessionId, heightM, releaseMaxHeightM, timeoutSeconds` → `RELEASE_HEIGHT_REACHED: heightM, heightFrames, waitedSeconds` |
+| Pi nhả hàng xong | `lockr/drone/delivery/events` | `DROP_PHASE_COMPLETED: sessionId, releaseMethod (SERVO \| SIMULATION), releaseAttempts, releaseHeightM, releaseMaxHeightM` |
+| Servo không nhả được | `lockr/drone/delivery/events` | `PARCEL_RELEASE_FAILED: sessionId, errorCode (SERVO_ERROR \| SERVO_TIMEOUT \| SERVO_DISABLED \| RELEASE_HEIGHT_NOT_REACHED), errorMessage, lastHeightM` |
 | Backend → Pi | `lockr/drone/delivery/commands` | `LID_CLOSING` (đã nhận báo cáo, tủ đang đóng nắp) → `DELIVERY_READY`, hoặc `PARCEL_RELEASE_FAILED` khi servo lỗi |
 
 Trạng thái trên HUD và `/api/status → arucoVision.delivery.state`:
 `NO_TARGET` (không có nhiệm vụ — không gửi gì) → `SCANNING` → `STABILIZING` → `REQUEST_SENT` (đã gửi) →
-`VALIDATED` (backend đã gửi lệnh cho tủ) → `LID_OPENING` (**tủ đã nhận lệnh**) → `RELEASING` (**servo nhả hàng**;
+`VALIDATED` (backend đã gửi lệnh cho tủ) → `LID_OPENING` (**tủ đã nhận lệnh**) → `DESCENDING` (**nắp đã mở, chờ camera đo
+độ cao tới mã ArUco ô đích ≤ ngưỡng**) → `RELEASING` (**servo nhả hàng**;
 Pi chưa bật servo thì `DROPPING` giả lập cho đơn DEMO) → `DROP_REPORTED` → `LID_CLOSING` → `COMPLETED`; lỗi thì
 `FAILED` rồi quét lại sau 5 giây (hết lượt gửi vì không có phản hồi: sau 120 giây). Servo lỗi thì `RELEASE_FAILED`
 và **không** tự quét lại: kiện còn trên drone, KTV drone xử lý đơn.
@@ -141,6 +143,15 @@ Quy tắc an toàn:
   (giả lập) thì backend **không** coi là đã mở.
 - Nhận diện marker và mở nắp **không** điều khiển drone đáp. Pi chỉ nhả hàng khi backend gửi lệnh nhả kèm
   `LID_OPENED` (tủ đã báo nắp mở); lệnh lặp không làm servo quay lần hai.
+- **Độ cao nhả hàng:** nắp đã mở nhưng Pi **chưa nhả ngay** — chỉ quay servo (hoặc giả lập đơn DEMO) khi camera đo độ cao tới
+  mã ArUco của ô đích (mã in 8 cm, `ARUCO_MARKER_SIZE_M=0.08`; độ cao = thành phần z của `solvePnP`, camera nhìn thẳng xuống)
+  ≤ ngưỡng `RELEASE_HEIGHT_FRAMES` (3) frame liên tiếp; mất mã hoặc đo trên ngưỡng thì đếm lại. Ngưỡng do admin cấu hình
+  (*Giao hàng drone › Độ cao tối đa để drone nhả hàng vào ô*, mặc định 50 cm, 0 = tắt), backend gửi `releaseMaxHeightM` kèm
+  `DELIVERY_TARGET` / `LID_OPENED`; `RELEASE_MAX_HEIGHT_M` trong `.env` chỉ là số mặc định. Không đổi ngưỡng giữa lúc đang
+  chờ. Quá `RELEASE_HEIGHT_TIMEOUT_S` (180 giây, 0 = chờ mãi) ⇒ `PARCEL_RELEASE_FAILED` (`RELEASE_HEIGHT_NOT_REACHED`), tủ đóng
+  nắp, kiện còn trên drone. Chạy `--no-camera` ⇒ bỏ điều kiện. HUD video hiện `HEIGHT` tới mã (xanh = dưới ngưỡng, vàng =
+  còn cao); telemetry gửi nhóm `aruco` để web / app hiện độ cao; hộp đen ghi `RELEASE_HEIGHT_WAITING` / `RELEASE_HEIGHT_REACHED`
+  và độ cao ở mỗi lần đổi trạng thái giao.
 - Pi chưa bật servo (`SERVO_RELEASE_ENABLED=false`): đơn DEMO giả lập nhả hàng trong số giây admin đặt ở
   *Thời gian giả lập drone nhả hàng (giây)*; đơn giao thật báo `PARCEL_RELEASE_FAILED` (`SERVO_DISABLED`) để tủ
   đóng nắp thay vì để nắp mở mãi.

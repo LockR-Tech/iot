@@ -65,7 +65,9 @@ def build_payload(
     heartbeat_timeout_s: float,
     stale_after_s: float,
     observed_at: datetime | None = None,
+    aruco: dict | None = None,
 ) -> dict:
+    """`aruco`: nhóm độ cao tới mã ArUco do camera đo (camera.CameraCapture.vision_telemetry); None khi tắt camera."""
     observed_at = observed_at or datetime.now(timezone.utc)
     payload = {
         "schemaVersion": SCHEMA_VERSION,
@@ -89,4 +91,6 @@ def build_payload(
     payload["warnings"] = snapshot["warnings"]
     if snapshot.get("blackbox"):
         payload["blackbox"] = snapshot["blackbox"]
+    if aruco is not None:
+        payload["aruco"] = aruco
     return payload

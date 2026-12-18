@@ -91,7 +91,20 @@ def main() -> int:
         max_requests=settings.delivery_max_requests,
         target_poll_s=settings.target_poll_s,
         servo_enabled=settings.servo_release_enabled,
+        # Nắp mở rồi vẫn chưa nhả: chờ camera đo độ cao tới mã ArUco ô đích dưới ngưỡng. RELEASE_MAX_HEIGHT_M là số
+        # mặc định; backend gửi ngưỡng admin cấu hình kèm lệnh giao hàng thì dùng số đó.
+        release_max_height_m=settings.release_max_height_m,
+        release_height_frames=settings.release_height_frames,
+        release_height_timeout_s=settings.release_height_timeout_s,
+        camera_available=not args.no_camera,
     )
+    if args.no_camera:
+        log.warning("Tắt camera (--no-camera) ⇒ không đo được độ cao tới mã ArUco: bỏ điều kiện độ cao nhả hàng")
+    else:
+        log.info("Điều kiện nhả hàng: độ cao tới mã ArUco ≤ %.2f m (mặc định, hệ thống gửi ngưỡng thì theo hệ thống) "
+                 "trong %d frame liên tiếp, chờ tối đa %s",
+                 settings.release_max_height_m, settings.release_height_frames,
+                 f"{settings.release_height_timeout_s:g} giây" if settings.release_height_timeout_s else "không giới hạn")
 
     # Servo nhả hàng: tủ báo nắp đã mở ⇒ backend gửi lệnh nhả ⇒ quay servo ở luồng riêng (xem lockr_drone/release.py).
     releaser = None
@@ -211,7 +224,10 @@ def main() -> int:
                 recorder.event("DELIVERY_STATE", severity, delivery.get("message"),
                                state=delivery["state"], previous=last_delivery_state,
                                orderId=delivery.get("targetOrderId"), lockerId=delivery.get("targetLockerId"),
-                               markerId=delivery.get("targetMarkerId"))
+                               markerId=delivery.get("targetMarkerId"),
+                               markerHeightM=delivery.get("markerHeightM"),
+                               releaseHeightM=delivery.get("releaseHeightM"),
+                               releaseMaxHeightM=delivery.get("releaseMaxHeightM"))
             last_delivery_state = delivery["state"]
         if publisher is not None and publisher.connected != last_mqtt_connected:
             if last_mqtt_connected is not None:
@@ -220,6 +236,33 @@ def main() -> int:
                 else:
                     recorder.event("MQTT_DISCONNECTED", WARNING, "Mất kết nối máy chủ (MQTT)")
             last_mqtt_connected = publisher.connected
+
+    # Sự kiện độ cao nhả hàng (RELEASE_HEIGHT_WAITING / RELEASE_HEIGHT_REACHED): ghi hộp đen một lần, gửi backend
+    # để ghi nhật ký giao tiếp; mất MQTT thì giữ lại gửi vòng sau.
+    recorded_height_events: set[str] = set()
+
+    def flush_height_events() -> None:
+        while True:
+            event = tracker.due_event()
+            if event is None:
+                return
+            if recorder is not None and event["messageId"] not in recorded_height_events:
+                recorded_height_events.add(event["messageId"])
+                reached = event["eventType"] == "RELEASE_HEIGHT_REACHED"
+                height = event.get("heightM")
+                limit = event.get("releaseMaxHeightM")
+                text = (f"Độ cao tới mã ArUco {height:.2f} m ≤ {limit:.2f} m — bắt đầu nhả hàng" if reached
+                        else f"Nắp đã mở — chờ hạ độ cao tới mã ArUco xuống ≤ {limit:.2f} m mới nhả hàng"
+                        + (f" (hiện {height:.2f} m)" if height is not None else ""))
+                recorder.event(event["eventType"], INFO, text, orderId=event.get("orderId"),
+                               lockerId=event.get("lockerId"), markerId=event.get("arucoMarkerId"),
+                               heightM=height, releaseMaxHeightM=limit,
+                               releaseMethod=event.get("releaseMethod"), waitedSeconds=event.get("waitedSeconds"))
+            if publisher is not None and not (publisher.connected and publish_delivery(event)):
+                tracker.event_failed(event)
+                return
+            if publisher is None:
+                publish_delivery(event)
 
     sequence = sent = dropped = 0
     last_summary = time.monotonic()
@@ -234,6 +277,10 @@ def main() -> int:
                     log.exception("Hộp đen lỗi trong nhịp chính")
             if releaser is not None and tracker.claim_release():
                 threading.Thread(target=run_release, name="servo-release", daemon=True).start()
+            try:
+                flush_height_events()
+            except Exception:
+                log.exception("Lỗi gửi / ghi sự kiện độ cao nhả hàng")
             servo_test_req = tracker.claim_servo_test()
             if servo_test_req is not None:
                 threading.Thread(target=run_servo_test, args=(servo_test_req,), name="servo-test", daemon=True).start()
@@ -260,6 +307,7 @@ def main() -> int:
             payload = build_payload(
                 snapshot, settings.drone_id, sequence,
                 settings.heartbeat_timeout_s, settings.stale_after_s,
+                aruco=camera_server.capture.vision_telemetry() if camera_server is not None else None,
             )
             if publisher is None:
                 print(json.dumps(payload, ensure_ascii=False), flush=True)

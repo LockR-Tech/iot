@@ -71,6 +71,10 @@ class Settings:
     servo_hold_s: float = 5.0                 # giữ chốt mở chừng này giây cho kiện rơi
     servo_move_s: float = 0.8                 # cấp xung mỗi lần quay chừng này giây rồi ngắt (chống rung, nóng)
     servo_release_attempts: int = 2           # lỗi trước khi chốt mở: thử tổng cộng chừng này lần
+    # ─── Độ cao nhả hàng: nắp đã mở, chỉ nhả khi camera đo tới mã ArUco ô đích dưới ngưỡng (delivery.py) ───
+    release_max_height_m: float = 0.5         # ≤ 0 ⇒ tắt điều kiện độ cao (nhả ngay khi nắp mở như trước)
+    release_height_frames: int = 3            # số frame liên tiếp phải đo dưới ngưỡng (chống nhiễu một frame)
+    release_height_timeout_s: float = 180.0   # chờ quá chừng này giây ⇒ báo không nhả được, tủ đóng nắp; 0 = chờ mãi
     # ─── Camera qua Internet (F1-G16, xem tunnel.py / camera_token.py) ───
     camera_stream_secret: str = ""            # trùng DRONE_CAMERA_STREAM_SECRET của backend; trống ⇒ chặn mọi lượt qua tunnel
     camera_public_url: str = ""               # tunnel có tên, vd https://drone-cam.locker-drone.tech
@@ -127,6 +131,9 @@ class Settings:
             servo_open_angle=_float("SERVO_OPEN_ANGLE", 180),
             servo_lock_angle=_float("SERVO_LOCK_ANGLE", 0),
             servo_hold_s=_float("SERVO_HOLD_S", 5),
+            release_max_height_m=_float("RELEASE_MAX_HEIGHT_M", 0.5),
+            release_height_frames=int(os.getenv("RELEASE_HEIGHT_FRAMES", 3)),
+            release_height_timeout_s=_float("RELEASE_HEIGHT_TIMEOUT_S", 180),
             servo_move_s=_float("SERVO_MOVE_S", 0.8),
             servo_release_attempts=int(os.getenv("SERVO_RELEASE_ATTEMPTS", 2)),
             camera_stream_secret=os.getenv("DRONE_CAMERA_STREAM_SECRET", "").strip(),

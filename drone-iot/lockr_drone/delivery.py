@@ -10,9 +10,14 @@ Luồng (Pi → backend → MQTT → tủ, tái dùng kênh có sẵn):
     Pi  ◀─MARKER_VALIDATED  (backend đã kiểm và gửi lệnh mở cho tủ)
     Pi  ◀─LID_OPENING       (tủ đã NHẬN lệnh, nắp đang chạy)
     Pi  ◀─LID_OPENED        (tủ báo nắp đã mở; lidConfirmation = LIMIT_SWITCH | STEP_COUNT)
-                            kèm parcelRelease = LỆNH NHẢ HÀNG: servo mở chốt, giữ vài giây, đóng chốt
-                            (release.py). Pi chưa bật servo: đơn demo kèm dropSimulationSeconds ⇒ giả lập
-                            nhả hàng đúng số giây đó (cấu hình admin). Nhả xong:
+                            kèm parcelRelease = LỆNH NHẢ HÀNG — nhưng CHƯA nhả ngay:
+    Pi  ──RELEASE_HEIGHT_WAITING─▶ backend   (nhật ký: đang chờ hạ độ cao)
+                            camera phải đo độ cao tới mã ArUco ô đích ≤ `release_max_height_m` (0,5 m) liên tiếp
+                            `release_height_frames` frame. Quá `release_height_timeout_s` ⇒ PARCEL_RELEASE_FAILED
+                            (RELEASE_HEIGHT_NOT_REACHED) để tủ đóng nắp, kiện vẫn trên drone. Đạt độ cao:
+    Pi  ──RELEASE_HEIGHT_REACHED─▶ backend   (nhật ký: độ cao lúc nhả)
+                            servo mở chốt, giữ vài giây, đóng chốt (release.py). Pi chưa bật servo: đơn demo kèm
+                            dropSimulationSeconds ⇒ giả lập nhả hàng đúng số giây đó (cấu hình admin). Nhả xong:
     Pi  ──DROP_PHASE_COMPLETED─▶ backend ──cabinet/{id}/command/close {lid:true}──▶ tủ
     Pi  ◀─LID_CLOSING       (backend đã nhận báo cáo, tủ đang đóng nắp — thôi gửi lại báo cáo)
     Pi  ◀─LID_OPEN_FAILED / LID_CLOSE_FAILED / MARKER_REJECTED / SAFETY_ABORT / DELIVERY_READY
@@ -28,8 +33,9 @@ Quy tắc:
     `lost_reset_s` thì đếm lại từ đầu.
   • Mỗi lần tiếp cận gửi MARKER_DETECTED MỘT lần; chỉ gửi lại khi backend không phản hồi sau
     `response_timeout_s`, tối đa `max_requests` lần (backend giữ nguyên phiên nếu đã có).
-  • Nhận diện và mở nắp KHÔNG điều khiển drone đáp. Chỉ nhả hàng khi backend gửi lệnh nhả (tủ đã báo nắp mở);
-    LID_OPENED không có lệnh nhả thì Pi không làm gì thêm.
+  • Nhận diện và mở nắp KHÔNG điều khiển drone đáp. Chỉ nhả hàng khi backend gửi lệnh nhả (tủ đã báo nắp mở)
+    VÀ camera đo được độ cao tới mã ArUco ô đích dưới ngưỡng (KTV hạ drone xuống); mất mã khỏi khung hình hoặc
+    đo trên ngưỡng thì đếm lại. LID_OPENED không có lệnh nhả thì Pi không làm gì thêm.
   • Servo chạy ở luồng riêng (main.py nhận việc qua `claim_release`), không chặn luồng camera / MQTT.
   • Báo nhả hàng xong (hoặc lỗi) gửi lại mỗi `response_timeout_s` (tối đa `max_requests` lần) cho tới khi backend
     trả LID_CLOSING / DELIVERY_READY.
@@ -53,6 +59,7 @@ REQUEST_SENT = "REQUEST_SENT"      # đã gửi MARKER_DETECTED, chờ backend
 VALIDATED = "VALIDATED"            # backend đã kiểm, đã gửi lệnh mở nắp cho tủ
 LID_OPENING = "LID_OPENING"        # tủ đã nhận lệnh, nắp đang chạy
 LID_OPEN = "LID_OPEN"              # tủ báo nắp đã mở (không có lệnh nhả hàng giả lập)
+DESCENDING = "DESCENDING"          # nắp đã mở, có lệnh nhả: chờ camera đo độ cao tới mã ArUco dưới ngưỡng
 RELEASING = "RELEASING"            # nhận lệnh nhả hàng: servo đang mở chốt
 DROPPING = "DROPPING"              # nhận lệnh nhả hàng, Pi chưa bật servo: giả lập trong số giây cấu hình
 DROP_REPORTED = "DROP_REPORTED"    # đã báo nhả hàng xong, chờ backend xác nhận
@@ -69,6 +76,7 @@ STATE_MESSAGES = {
     VALIDATED: "Hệ thống đã gửi lệnh mở nắp tới tủ",
     LID_OPENING: "Tủ đã nhận lệnh, nắp trượt đang mở",
     LID_OPEN: "Tủ báo nắp đã mở",
+    DESCENDING: "Nắp đã mở — chờ drone hạ độ cao tới mã ArUco xuống dưới ngưỡng để nhả hàng",
     RELEASING: "Servo đang mở chốt nhả hàng",
     DROPPING: "Đang giả lập nhả hàng",
     DROP_REPORTED: "Đã báo nhả hàng xong, chờ hệ thống",
@@ -79,6 +87,8 @@ STATE_MESSAGES = {
 }
 
 RELEASE_TIMEOUT_S = 60.0           # servo chưa xong sau chừng này giây ⇒ coi như lỗi
+HEIGHT_FRESH_S = 1.0               # độ cao đo được cũ hơn chừng này giây (mã đã rời khung hình) ⇒ không dùng
+HEIGHT_NOT_REACHED = "RELEASE_HEIGHT_NOT_REACHED"   # mã lỗi: chờ hạ độ cao quá hạn
 
 
 LID_TEST_MODE = "LID_TEST"         # chế độ thử nắp (admin bật): mục tiêu không gắn đơn
@@ -126,9 +136,18 @@ class DeliveryTracker:
                  exhausted_cooldown_s: float = 120.0,
                  target_poll_s: float = 10.0, target_refresh_s: float = 30.0,
                  marker_recent_s: float = 2.0, servo_enabled: bool = False,
+                 release_max_height_m: float = 0.0, release_height_frames: int = 3,
+                 release_height_timeout_s: float = 180.0, camera_available: bool = True,
                  clock: Callable[[], float] = time.monotonic):
         self.drone_id = drone_id
         self.servo_enabled = servo_enabled    # có servo nhả hàng thật (SERVO_RELEASE_ENABLED)
+        # Điều kiện độ cao nhả hàng; ≤ 0 ⇒ tắt, nhả ngay khi nắp mở như trước. RELEASE_MAX_HEIGHT_M chỉ là số mặc
+        # định: backend gửi `releaseMaxHeightM` (admin cấu hình) kèm DELIVERY_TARGET / LID_OPENED thì dùng số đó.
+        # Tắt camera ⇒ không đo được độ cao ⇒ luôn bỏ điều kiện.
+        self.camera_available = camera_available
+        self.release_max_height_m = max(0.0, float(release_max_height_m or 0)) if camera_available else 0.0
+        self.release_height_frames = max(1, int(release_height_frames))
+        self.release_height_timeout_s = max(0.0, float(release_height_timeout_s or 0))
         self.dictionary = dictionary          # từ điển camera đang dò
         self.stable_frames = max(1, int(stable_frames))
         self.stable_seconds = max(0.0, float(stable_seconds))
@@ -168,6 +187,9 @@ class DeliveryTracker:
         self._servo_test_running = False
         self._servo_test_reports: list[dict] = []
         self.last_pose = None
+        self.marker_height_m: Optional[float] = None   # độ cao mới nhất tới mã ArUco ô đích (m)
+        self._marker_height_at = None
+        self._events: list[dict] = []                 # sự kiện độ cao chờ gửi backend (nhật ký giao tiếp)
 
     # ─── nhiệm vụ ───
 
@@ -214,7 +236,11 @@ class DeliveryTracker:
                 for item in detections:
                     marker_id = item[0] if isinstance(item, tuple) else item
                     self._seen_markers[int(marker_id)] = now
+            self._track_height(detections, pose, now)
             self._expire_waits(now)
+            if self.state == DESCENDING:
+                self._check_release_height(now)
+                return None
             if self.target is None or self.state not in (SCANNING, STABILIZING):
                 return None
             if self.dictionary.upper() != self.target.dictionary.upper():
@@ -242,6 +268,86 @@ class DeliveryTracker:
             if self._frames < self.stable_frames or now - self._first_seen < self.stable_seconds:
                 return None
             return self._marker_detected(now)
+
+    def _track_height(self, detections, pose, now) -> None:
+        """Ghi độ cao tới mã ArUco của ô đích (thành phần z của pose — camera nhìn thẳng xuống) nếu frame có mã đó."""
+        if self.target is None:
+            return
+        for item in detections or ():
+            marker_id, item_pose = (item if isinstance(item, tuple) else (item, None))
+            if int(marker_id) != self.target.marker_id:
+                continue
+            item_pose = item_pose if item_pose is not None else pose
+            if item_pose is not None and item_pose[2] is not None and item_pose[2] > 0:
+                self.marker_height_m = float(item_pose[2])
+                self._marker_height_at = now
+            return
+
+    def current_height(self, now=None) -> Optional[float]:
+        """Độ cao tới mã ô đích còn mới (≤ HEIGHT_FRESH_S); mã đã rời khung hình ⇒ None."""
+        with self._lock:
+            now = self._clock() if now is None else now
+            if self._marker_height_at is None or now - self._marker_height_at > HEIGHT_FRESH_S:
+                return None
+            return self.marker_height_m
+
+    def _check_release_height(self, now) -> None:
+        """Đang chờ hạ độ cao: frame này thấy mã ô đích dưới ngưỡng thì đếm, không thì đếm lại từ đầu."""
+        fresh = self._marker_height_at == now
+        if fresh and self.marker_height_m <= self.release_max_height_m:
+            self._height_ok_frames += 1
+        else:
+            self._height_ok_frames = 0
+            return
+        if self._height_ok_frames < self.release_height_frames:
+            return
+        height = self.marker_height_m
+        self.release_height_m = round(height, 3)
+        log.info("Độ cao tới mã ArUco %.2f m ≤ %.2f m (%d frame) — bắt đầu nhả hàng (session=%s)",
+                 height, self.release_max_height_m, self._height_ok_frames, self._session_id)
+        self._queue_event("RELEASE_HEIGHT_REACHED", heightM=self.release_height_m,
+                          heightFrames=self._height_ok_frames,
+                          waitedSeconds=round(now - self._entered_at, 1))
+        self._begin_release(self._pending_release)
+
+    def _queue_event(self, event_type: str, **extra) -> None:
+        """Sự kiện độ cao gửi backend để ghi nhật ký giao tiếp (cùng phiên, ký như mọi sự kiện giao hàng)."""
+        target = self.target
+        if target is None:
+            return
+        payload = {
+            "messageId": str(uuid.uuid4()),
+            "eventType": event_type,
+            "droneId": self.drone_id,
+            "orderId": target.order_id,
+            "lockerId": target.locker_id,
+            "arucoMarkerId": target.marker_id,
+            "arucoDictionary": target.dictionary,
+            "mode": target.mode,
+            "releaseMaxHeightM": self.release_max_height_m,
+            "releaseMethod": self._pending_release,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        payload.update({k: v for k, v in extra.items() if v is not None})
+        if self._session_id:
+            payload["sessionId"] = self._session_id
+        if self._correlation_id:
+            payload["correlationId"] = self._correlation_id
+        if target.mission_id is not None:
+            payload["missionId"] = target.mission_id
+        if target.box_id is not None:
+            payload["compartmentId"] = target.box_id
+        self._events.append(payload)
+
+    def due_event(self) -> Optional[dict]:
+        """Sự kiện độ cao kế tiếp cần gửi backend (RELEASE_HEIGHT_WAITING / RELEASE_HEIGHT_REACHED), hoặc None."""
+        with self._lock:
+            return self._events.pop(0) if self._events else None
+
+    def event_failed(self, payload: dict) -> None:
+        """Không gửi được (MQTT mất kết nối): đưa lại đầu hàng đợi, vòng sau gửi tiếp."""
+        with self._lock:
+            self._events.insert(0, payload)
 
     def _marker_detected(self, now) -> dict:
         target = self.target
@@ -283,6 +389,8 @@ class DeliveryTracker:
     def handle_command(self, cmd: dict) -> None:
         event = str(cmd.get("eventType") or "")
         with self._lock:
+            if event in ("DELIVERY_TARGET", "LID_OPENED"):
+                self._apply_height_limit(cmd)
             if event == "DELIVERY_TARGET":
                 return self._on_target(cmd)
             if event == "NO_TARGET":
@@ -304,7 +412,8 @@ class DeliveryTracker:
             elif event == "LID_OPENING":
                 self._set(LID_OPENING)
             elif event == "LID_OPENED":
-                if self.state in (RELEASING, DROPPING, DROP_REPORTED, LID_CLOSING, COMPLETED, RELEASE_FAILED):
+                if self.state in (DESCENDING, RELEASING, DROPPING, DROP_REPORTED, LID_CLOSING, COMPLETED,
+                                  RELEASE_FAILED):
                     return None   # lệnh lặp (QoS 1): không nhả hàng lần nữa
                 self.lid_confirmation = cmd.get("lidConfirmation") or "LIMIT_SWITCH"
                 self._session_id = cmd.get("sessionId") or self._session_id
@@ -340,6 +449,23 @@ class DeliveryTracker:
                     self._set(FAILED, text)
         return None
 
+    def _apply_height_limit(self, cmd: dict) -> None:
+        """Ngưỡng độ cao nhả hàng do admin cấu hình (`releaseMaxHeightM`, mét; 0 = tắt). Không đổi giữa lúc đang
+        chờ hạ độ cao (DESCENDING) để điều kiện đang đếm không bị đổi ngang."""
+        if not self.camera_available or "releaseMaxHeightM" not in cmd or self.state == DESCENDING:
+            return
+        try:
+            value = float(cmd.get("releaseMaxHeightM"))
+        except (TypeError, ValueError):
+            return
+        if not 0 <= value <= 10:
+            log.warning("Bỏ ngưỡng độ cao nhả hàng không hợp lệ từ hệ thống: %s", cmd.get("releaseMaxHeightM"))
+            return
+        if value != self.release_max_height_m:
+            log.info("Ngưỡng độ cao nhả hàng theo cấu hình hệ thống: %.2f m (trước %.2f m)",
+                     value, self.release_max_height_m)
+        self.release_max_height_m = value
+
     def _on_target(self, cmd: dict) -> None:
         target = Target.from_command(cmd)
         if target is None:
@@ -374,6 +500,8 @@ class DeliveryTracker:
         - bật servo ⇒ RELEASING, main.py quay servo rồi gọi `release_finished`;
         - chưa bật servo, có `seconds` ⇒ giả lập nhả hàng chừng ấy giây rồi báo DROP_PHASE_COMPLETED;
         - chưa bật servo, không có `seconds` (giao thật) ⇒ báo PARCEL_RELEASE_FAILED để backend đóng nắp.
+        Bật điều kiện độ cao (`release_max_height_m` > 0) thì hai cách nhả đầu đi qua DESCENDING trước: chỉ nhả khi
+        camera đo độ cao tới mã ô đích dưới ngưỡng.
         Không có lệnh nhả hàng ⇒ chỉ hiển thị nắp đã mở."""
         try:
             seconds = float(seconds) if seconds is not None else None
@@ -383,20 +511,47 @@ class DeliveryTracker:
         self._drop_reports = 0
         self._drop_report_due = False
         self._reset_release()
+        method = None
         if self.servo_enabled and (release_requested or self.drop_simulation_s is not None):
-            log.info("Nhận lệnh nhả hàng: servo mở chốt (session=%s)", self._session_id)
-            self._release_due = True
-            self._set(RELEASING, "Nắp đã mở — servo đang mở chốt nhả hàng")
-            return
-        if self.drop_simulation_s is not None:
-            log.info("Nhận lệnh nhả hàng: giả lập %.0f giây (session=%s)", self.drop_simulation_s, self._session_id)
-            self.release_method = "SIMULATION"
-            self._set(DROPPING, f"Nắp đã mở — đang giả lập nhả hàng {self.drop_simulation_s:g} giây")
+            method = "SERVO"
+        elif self.drop_simulation_s is not None:
+            method = "SIMULATION"
+        if method is not None:
+            self._pending_release = method
+            if self.release_max_height_m > 0:
+                limit_cm = self.release_max_height_m * 100
+                log.info("Nhận lệnh nhả hàng (%s): chờ độ cao tới mã ArUco ≤ %.2f m (session=%s)",
+                         method, self.release_max_height_m, self._session_id)
+                self._set(DESCENDING, f"Nắp đã mở — chờ drone hạ xuống dưới {limit_cm:g} cm so với mã ArUco "
+                                      f"#{self.target.marker_id} để nhả hàng")
+                height = self.current_height()
+                self._queue_event("RELEASE_HEIGHT_WAITING",
+                                  heightM=round(height, 3) if height is not None else None,
+                                  timeoutSeconds=self.release_height_timeout_s or None)
+                return
+            self._begin_release(method)
             return
         if release_requested:
             self._release_failed("SERVO_DISABLED", "Pi drone chưa bật servo nhả hàng (SERVO_RELEASE_ENABLED)", 0)
             return
         self._set(LID_OPEN, lid_message or STATE_MESSAGES[LID_OPEN])
+
+    def _begin_release(self, method: str) -> None:
+        """Bắt đầu nhả hàng thật sự (đã qua điều kiện độ cao nếu có)."""
+        if method == "SERVO":
+            log.info("Nhả hàng: servo mở chốt (session=%s)", self._session_id)
+            self._release_due = True
+            self._set(RELEASING, "Nắp đã mở — servo đang mở chốt nhả hàng" + self._height_note())
+            return
+        log.info("Nhả hàng: giả lập %.0f giây (session=%s)", self.drop_simulation_s or 0, self._session_id)
+        self.release_method = "SIMULATION"
+        self._set(DROPPING, f"Nắp đã mở — đang giả lập nhả hàng {self.drop_simulation_s or 0:g} giây"
+                  + self._height_note())
+
+    def _height_note(self) -> str:
+        if self.release_height_m is None:
+            return ""
+        return f" (độ cao tới mã ArUco {self.release_height_m:.2f} m)"
 
     def claim_release(self) -> bool:
         """True đúng một lần khi có lệnh nhả hàng bằng servo: main.py nhận việc và quay servo ở luồng riêng."""
@@ -432,9 +587,13 @@ class DeliveryTracker:
         self._drop_reports = 0
         self._report_acked = False
         self._drop_report_due = True
-        self._set(RELEASE_FAILED, f"Servo không nhả được hàng: {error}")
+        prefix = "Không nhả hàng" if code == HEIGHT_NOT_REACHED else "Servo không nhả được hàng"
+        self._set(RELEASE_FAILED, f"{prefix}: {error}")
 
     def _reset_release(self) -> None:
+        self._pending_release = None       # SERVO | SIMULATION — cách nhả khi đạt độ cao
+        self._height_ok_frames = 0
+        self.release_height_m = None       # độ cao tới mã ArUco lúc bắt đầu nhả (m)
         self._release_due = False
         self._release_details = {}
         self.release_method = None
@@ -575,6 +734,9 @@ class DeliveryTracker:
                         payload["warning"] = self._release_warning
                 else:
                     payload["dropSimulationSeconds"] = self.drop_simulation_s
+                if self.release_height_m is not None:
+                    payload["releaseHeightM"] = self.release_height_m
+                    payload["releaseMaxHeightM"] = self.release_max_height_m
             if self._session_id:
                 payload["sessionId"] = self._session_id
             if self._correlation_id:
@@ -623,6 +785,17 @@ class DeliveryTracker:
                 self._set(SCANNING, "Chưa có phản hồi — quét lại để gửi lần nữa")
         elif self.state in (VALIDATED, LID_OPENING) and waited >= self.lid_timeout_s:
             self._set(FAILED, "Quá lâu chưa thấy tủ báo nắp đã mở")
+        elif self.state == DESCENDING and self.release_height_timeout_s and waited >= self.release_height_timeout_s:
+            # Không hạ được tới ngưỡng: báo không nhả để backend đóng nắp (kiện vẫn trên drone, KTV xử lý).
+            height = self.current_height(now)
+            seen = f"lần đo gần nhất {height:.2f} m" if height is not None else "camera không thấy mã ô đích"
+            self._release_details = {"releaseMaxHeightM": self.release_max_height_m,
+                                     "waitedSeconds": round(waited, 1)}
+            if height is not None:
+                self._release_details["lastHeightM"] = round(height, 3)
+            self._release_failed(HEIGHT_NOT_REACHED,
+                                 f"drone chưa hạ xuống dưới {self.release_max_height_m * 100:g} cm so với mã ArUco "
+                                 f"sau {self.release_height_timeout_s:g} giây ({seen})", 0)
         elif self.state == RELEASING and not self._drop_report_due and waited >= RELEASE_TIMEOUT_S:
             self._release_failed("SERVO_TIMEOUT", f"servo chưa xong sau {RELEASE_TIMEOUT_S:.0f} giây",
                                  self._release_attempts)
@@ -656,6 +829,7 @@ class DeliveryTracker:
     def snapshot(self) -> dict:
         with self._lock:
             target = self.target
+            height = self.current_height()
             return {
                 "state": self.state,
                 "message": self.message,
@@ -672,4 +846,11 @@ class DeliveryTracker:
                 "releaseMethod": self.release_method,
                 "releaseError": self._release_error,
                 "secondsInState": round(self._clock() - self._entered_at, 1),
+                # Điều kiện độ cao nhả hàng: độ cao hiện tại tới mã ô đích (None khi không thấy), ngưỡng, số frame đạt.
+                "markerHeightM": None if height is None else round(height, 3),
+                "releaseMaxHeightM": self.release_max_height_m or None,
+                "heightOkFrames": self._height_ok_frames,
+                "requiredHeightFrames": self.release_height_frames,
+                "releaseHeightM": self.release_height_m,
+                "heightTimeoutSeconds": self.release_height_timeout_s or None,
             }

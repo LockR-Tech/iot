@@ -70,6 +70,8 @@ class CameraCapture:
         self.cur_x = None
         self.cur_y = None
         self.cur_z = None
+        # Lần cuối thấy mã (id, pose, monotonic) — telemetry 1 Hz đọc lại, không mất số vì một frame trượt mã.
+        self._last_seen = None
 
         # ArUco Detector
         self.detector = None
@@ -358,6 +360,8 @@ class CameraCapture:
             self.last_detected_id = shown[0] if shown else None
             pose = shown[1] if shown else None
             self.cur_x, self.cur_y, self.cur_z = pose if pose else (None, None, None)
+            if pose:
+                self._last_seen = (shown[0], pose, time.monotonic())
             if self.tracker:
                 self.state = self.tracker.state
                 self.status_message = self.tracker.message
@@ -423,6 +427,7 @@ class CameraCapture:
             "VALIDATED":    ("TARGET VERIFIED",  (0, 255, 0)),     # Green
             "LID_OPENING":  ("LID OPENING",      (255, 180, 50)),  # Light Blue
             "LID_OPEN":     ("LID OPEN",         (255, 180, 50)),  # Light Blue
+            "DESCENDING":   ("DESCEND TO RELEASE", (0, 215, 255)), # Amber
             "RELEASING":    ("RELEASING CARGO",  (0, 165, 255)),   # Orange
             "DROPPING":     ("DROPPING CARGO",   (0, 165, 255)),   # Orange
             "DROP_REPORTED": ("DROP REPORTED",   (0, 165, 255)),   # Orange
@@ -445,24 +450,31 @@ class CameraCapture:
         cv2.putText(frame, label, (rx1 + pill_pad_x, ry1 + th + pill_pad_y - 2),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, state_color, 1, cv2.LINE_AA)
 
-        # 4. Target Pose Info (Top Center) - Only when marker detected
+        snap = self.tracker.snapshot() if self.tracker else {}
+        target = snap.get("targetMarkerId")
+        max_h = snap.get("releaseMaxHeightM")
+
+        # 4. Độ cao tới mã ArUco (Top Center) — chỉ khi thấy mã. Mã ô đích: xanh khi đã dưới ngưỡng nhả hàng,
+        # vàng khi còn cao; mã khác giữ màu cũ.
         if self.cur_z is not None:
             mid = found_id if found_id is not None else self.last_detected_id
-            pose_text = f"MARKER #{mid} | DIST: {self.cur_z:.2f}m | X: {self.cur_x:+.2f}m Y: {self.cur_y:+.2f}m"
+            pose_text = f"MARKER #{mid} | HEIGHT: {self.cur_z:.2f}m | X: {self.cur_x:+.2f}m Y: {self.cur_y:+.2f}m"
+            pose_color = (0, 255, 180)
+            if max_h and target is not None and mid == target:
+                pose_text += f" | RELEASE <= {max_h:.2f}m"
+                pose_color = (0, 230, 0) if self.cur_z <= max_h else (0, 215, 255)
             (pw, ph), _ = cv2.getTextSize(pose_text, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
-            px1 = (w - pw) // 2 - 10
-            py1 = 10
-            px2 = (w + pw) // 2 + 10
+            px1 = max(12, (w - pw) // 2 - 10)
+            py1 = 40
+            px2 = min(w - 12, (w + pw) // 2 + 10)
             py2 = py1 + ph + 12
 
             self._draw_pill(frame, px1, py1, px2, py2, bg_color=(15, 25, 20), alpha=0.75)
-            cv2.rectangle(frame, (px1, py1), (px2, py2), (0, 255, 180), 1, cv2.LINE_AA)
+            cv2.rectangle(frame, (px1, py1), (px2, py2), pose_color, 1, cv2.LINE_AA)
             cv2.putText(frame, pose_text, (px1 + 10, py1 + ph + 5),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 180), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, pose_color, 1, cv2.LINE_AA)
 
         # 5. Bottom Center Toast — trạng thái nhiệm vụ (ASCII: font HERSHEY không có dấu tiếng Việt)
-        snap = self.tracker.snapshot() if self.tracker else {}
-        target = snap.get("targetMarkerId")
         bottom_msg = {
             "NO_TARGET": "No delivery mission - lid requests disabled",
             "SCANNING": f"Searching for marker #{target}",
@@ -480,6 +492,11 @@ class CameraCapture:
         if self.state == "LID_OPEN":
             confirmed = snap.get("lidConfirmation") != "STEP_COUNT"
             bottom_msg = "Lid open (limit switch)" if confirmed else "Lid moved full travel (no limit switch)"
+        elif self.state == "DESCENDING":
+            now_h = snap.get("markerHeightM")
+            seen = f"now {now_h:.2f}m" if now_h is not None else f"marker #{target} not in view"
+            bottom_msg = (f"Lid open - descend below {max_h or 0:.2f}m to release ({seen}, "
+                          f"{snap.get('heightOkFrames')}/{snap.get('requiredHeightFrames')})")
         elif self.state == "DROPPING":
             drop = snap.get("dropSimulationSeconds") or 0
             left = max(0.0, float(drop) - snap.get("secondsInState", 0))
@@ -500,6 +517,36 @@ class CameraCapture:
         """Lệnh backend gửi drone — trạng thái nằm ở tracker, camera chỉ hiển thị."""
         if self.tracker:
             self.tracker.handle_command(data)
+
+    VISION_FRESH_S = 1.0   # mã không thấy quá chừng này giây ⇒ telemetry báo không thấy mã (heightM null)
+
+    def vision_telemetry(self, now: float | None = None) -> dict:
+        """Nhóm `aruco` của bản tin telemetry: độ cao tới mã ArUco camera đang thấy (ưu tiên mã ô đích) và điều kiện
+        độ cao nhả hàng — web admin / app KTV hiển thị cạnh khung camera."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            last = self._last_seen
+        snap = self.tracker.snapshot() if self.tracker else {}
+        visible = last is not None and now - last[2] <= self.VISION_FRESH_S
+        marker_id, pose = (last[0], last[1]) if visible else (None, None)
+        target = snap.get("targetMarkerId")
+        max_h = snap.get("releaseMaxHeightM")
+        height = round(float(pose[2]), 3) if pose else None
+        return {
+            "visible": visible,
+            "markerId": marker_id,
+            "targetMarkerId": target,
+            "isTarget": visible and target is not None and marker_id == target,
+            "heightM": height,
+            "offsetXM": round(float(pose[0]), 3) if pose else None,
+            "offsetYM": round(float(pose[1]), 3) if pose else None,
+            "ageMs": None if last is None else int((now - last[2]) * 1000),
+            "markerSizeM": self.marker_size_m,
+            "releaseMaxHeightM": max_h,
+            "heightOk": bool(max_h and height is not None and marker_id == target and height <= max_h),
+            "releaseHeightM": snap.get("releaseHeightM"),
+            "deliveryState": snap.get("state"),
+        }
 
     def _generate_fallback_jpeg(self):
         if OPENCV_AVAILABLE:
@@ -626,6 +673,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                     "lastMarkerId": cls.camera_capture.last_detected_id,
                     "distanceM": cls.camera_capture.cur_z,
                 }
+            vision_data["height"] = cls.camera_capture.vision_telemetry()
             if cls.camera_capture.tracker:
                 vision_data["delivery"] = cls.camera_capture.tracker.snapshot()
 
