@@ -306,6 +306,8 @@ class PhienThu:
         cua_minh = ((self.cua.tu_ao.dang_chay and self.cua.tu_ao.locker_id == locker_id)
                     or vua_tat_gan_day(locker_id) or self.cua.tu_ao_vua_tat(locker_id))
         ten = ma or str(locker_id)
+        # "Hoạt động" chỉ nhờ heartbeat máy chủ tự giả lập (`iot-demo-sync`) ⇒ không có bộ điều khiển nào: chạy tủ ảo.
+        gia_lap = so_do.get("online") is True and not cua_minh and self.cua.chi_may_chu_gia_lap()
         if khac and self.tram:
             che_do = "ban"
             ly_do = (f"Tủ {ten} đang được bảng thử trên một máy cá nhân chạy tủ ảo — trạm thử tự nhận lại tủ khi máy "
@@ -314,10 +316,15 @@ class PhienThu:
             che_do = "ban"
             ly_do = (f"Tủ {ten} đang được MÁY KHÁC chạy tủ ảo — mỗi tủ chỉ một người thử một lúc. Chọn tủ khác, hoặc "
                      "chờ người kia đóng bảng thử.")
+        elif gia_lap:
+            che_do, ly_do = "tu-ao", ""
+            self.ghi(f"Tủ {ten} chỉ đang được máy chủ tự giả lập (heartbeat iot-demo-sync, không có bộ điều khiển "
+                     "nào khác) — chạy tủ ảo cho tủ này.", "canh-bao")
         elif so_do.get("online") is True and not cua_minh and self.tram:
             che_do = "ban"
             ly_do = (f"Tủ {ten} đang có bộ điều khiển khác trả lời (VD máy giả lập cũ vừa tắt — máy chủ còn ghi "
-                     "\"Hoạt động\" tới 150 giây). Trạm thử tự thử lại mỗi phút.")
+                     "\"Hoạt động\" tới 150 giây). Trạm thử tự thử lại mỗi phút; nếu đó chỉ là máy chủ tự giả lập tủ "
+                     "demo (iot-demo-sync) thì trạm thử nhận lại tủ sau khoảng 3 phút.")
         elif so_do.get("online") is True and not cua_minh:
             che_do = "ban"
             ly_do = (f"Tủ {ten} đang có bộ điều khiển khác trả lời (VD trạm thử kiosk ảo trên VM) — công cụ không "

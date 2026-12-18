@@ -32,6 +32,12 @@ TU_DONG_SAU_GIAY = 6       # số giây tự đóng của tình huống "đóng 
 CHO_CO_MAT_GIAY = 2.0      # chờ tin "có mặt" giữ lại trên broker khi chọn tủ
 TOPIC_CO_MAT = "lockr-kiosk-thu/tu-ao/{id}"
 TAT_CON_TINH_GIAY = 600    # tin "tủ ảo đã tắt" cũ hơn thế thì tủ "Hoạt động" chắc chắn do bộ điều khiển khác
+# Backend tự gửi heartbeat thay tủ demo không có bộ điều khiển nào trả lời (`DemoGatewaySyncService`, nguồn này) và tự
+# trả lời lệnh thay tủ. Heartbeat đó KHÔNG phải bộ điều khiển khác: tủ thật ra đang trống, tủ ảo chạy được.
+NGUON_MAY_CHU_GIA_LAP = "iot-demo-sync"
+# Phải theo dõi tủ ít nhất bấy nhiêu giây (= máy chủ giữ "Hoạt động" 150 s; bộ điều khiển thật gửi heartbeat mỗi 60 s)
+# mà chỉ thấy heartbeat giả lập của máy chủ thì mới coi tủ đang trống.
+XET_GIA_LAP_GIAY = 150
 
 
 def la_tu_that(locker_id, ma: str | None = None) -> bool:
@@ -124,6 +130,7 @@ class XemChung:
         for locker_id, cua in ds.items():
             cua.ket_noi = self.ket_noi
             if self.ket_noi:
+                cua.bat_dau_theo_doi()
                 CuaO._nghe(client, locker_id, True)
 
     def _khi_mat_ket_noi(self, client, userdata, flags, reason_code, properties=None):
@@ -174,6 +181,9 @@ class CuaO:
         self._cm_client = None                # kết nối báo "có mặt" (di chúc = "đã tắt") khi máy này chạy tủ ảo
         self._hb_la: dict[str, float] = {}    # heartbeat lạ của tủ đang chạy tủ ảo: mac → lúc đã báo
         self.hb_minh_luc = 0.0                # lần cuối thấy heartbeat của chính tủ ảo (bộ điều khiển đã nối)
+        self.theo_doi_luc = 0.0               # bắt đầu nghe heartbeat của tủ đang chọn (nối lại MQTT ⇒ tính lại)
+        self.hb_khac_luc = 0.0                # lần cuối thấy heartbeat của bộ điều khiển KHÁC (không phải máy chủ giả lập)
+        self.hb_gia_lap_luc = 0.0             # lần cuối thấy heartbeat máy chủ tự giả lập (`iot-demo-sync`)
         self.phan_cung: dict = {"mo": [], "giu": [], "tu_dong_sau": None, "so_o": 0}
         self.tu_ao = BoDieuKhienAo(ghi_log, self._khi_phan_cung)
         self.ma_may = ma_may()
@@ -194,10 +204,16 @@ class CuaO:
     def _khi_ket_noi(self, client, userdata, flags, reason_code, properties=None):
         self.ket_noi = not getattr(reason_code, "is_failure", False)
         if self.ket_noi and self.locker_id is not None:
+            self.bat_dau_theo_doi()
             self._nghe(client, self.locker_id, True)
 
     def _khi_mat_ket_noi(self, client, userdata, flags, reason_code, properties=None):
         self.ket_noi = False
+
+    def bat_dau_theo_doi(self):
+        """Mới (lại) nghe heartbeat của tủ: lúc mất kết nối có thể đã lỡ heartbeat ⇒ đếm lại thời gian theo dõi."""
+        with self._lock:
+            self.theo_doi_luc = time.time()
 
     @staticmethod
     def _nghe(client, locker_id: int, bat: bool):
@@ -235,6 +251,9 @@ class CuaO:
             self._su_kien.clear()
             self._hb_la.clear()
             self.hb_minh_luc = 0.0
+            self.hb_khac_luc = 0.0
+            self.hb_gia_lap_luc = 0.0
+            self.theo_doi_luc = time.time() if self.ket_noi else 0.0
         if self._chung is not None:
             if cu is not None:
                 self._chung.huy(cu, self)
@@ -264,6 +283,16 @@ class CuaO:
             return False
         luc = cm.get("luc")
         return not isinstance(luc, (int, float)) or time.time() - luc < TAT_CON_TINH_GIAY
+
+    def chi_may_chu_gia_lap(self) -> bool:
+        """Tủ "Hoạt động" chỉ vì máy chủ tự giả lập (heartbeat `iot-demo-sync` khi tủ demo không có bộ điều khiển nào
+        trả lời) ⇒ tủ thật ra đang trống, chạy tủ ảo được. Chỉ kết luận khi đã nghe tủ đủ `XET_GIA_LAP_GIAY` giây liền
+        (MQTT không đứt) mà trong khoảng đó chỉ có heartbeat giả lập, không có bộ điều khiển nào khác."""
+        now = time.time()
+        with self._lock:
+            return bool(self.ket_noi and self.theo_doi_luc and now - self.theo_doi_luc >= XET_GIA_LAP_GIAY
+                        and self.hb_gia_lap_luc and now - self.hb_gia_lap_luc < XET_GIA_LAP_GIAY
+                        and now - self.hb_khac_luc >= XET_GIA_LAP_GIAY)
 
     def dat_che_do(self, che_do: str, so_o: int = 0):
         """`tu-ao` ⇒ bật bộ điều khiển ảo (nếu chưa chạy); `ban` ⇒ tắt nó."""
@@ -397,12 +426,23 @@ class CuaO:
         if locker_id != str(self.locker_id):
             return
         try:
-            mac = str((json.loads(text) or {}).get("macAddress") or "").upper()
+            data = json.loads(text) or {}
+            mac = str(data.get("macAddress") or "").upper()
+            nguon = str(data.get("source") or "")
         except (ValueError, AttributeError):
-            mac = ""
-        if self.tu_ao_chay and mac == self.tu_ao.mac:
-            self.hb_minh_luc = time.time()
+            mac, nguon = "", ""
+        now = time.time()
+        if nguon == NGUON_MAY_CHU_GIA_LAP:
+            # Máy chủ giả lập mang MAC của bộ điều khiển đã gán (thường chính MAC tủ ảo): không phải tủ ảo đã nối,
+            # cũng không phải bộ điều khiển khác.
+            with self._lock:
+                self.hb_gia_lap_luc = now
             return
+        if self.tu_ao_chay and mac == self.tu_ao.mac:
+            self.hb_minh_luc = now
+            return
+        with self._lock:
+            self.hb_khac_luc = now
         if not self.tu_ao_chay:
             return
         khoa = mac or "(không MAC)"

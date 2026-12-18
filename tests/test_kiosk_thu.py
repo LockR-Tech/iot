@@ -294,6 +294,46 @@ class CuaOTest(unittest.TestCase):
         self.cua._khi_co_tin(self.xem, None, _Msg("cabinet/800011/heartbeat", json.dumps({"status": "ONLINE"})))
         self.assertEqual(len([x for x in self.log if "KHÁC" in x]), 1, "heartbeat tủ khác không tính")
 
+    def _hb(self, locker, **data):
+        self.cua._khi_co_tin(self.xem, None, _Msg(f"cabinet/{locker}/heartbeat", json.dumps(data)))
+
+    def test_heartbeat_may_chu_gia_lap_khong_phai_tu_ao_cung_khong_phai_bo_dieu_khien_khac(self):
+        tu = self._tu_ao()
+        self._hb(4, macAddress=tu.mac, status="ONLINE", source="iot-demo-sync")
+        self.assertFalse(self.cua.hb_minh_luc, "máy chủ giả lập mang MAC tủ ảo ⇒ không coi là tủ ảo đã nối")
+        self.assertTrue(self.cua.hb_gia_lap_luc)
+        self.assertFalse(self.cua.hb_khac_luc)
+        self.assertFalse([x for x in self.log if "KHÁC" in x], "không cảnh báo bộ điều khiển khác")
+
+    def test_chi_may_chu_gia_lap_khi_nghe_du_lau_khong_co_bo_dieu_khien_khac(self):
+        self.cua.chon_tu(800001)
+        self.assertAlmostEqual(self.cua.theo_doi_luc, time.time(), delta=5)
+        self._hb(800001, macAddress="D8:3A:DD:07:14:21", source="iot-demo-sync")
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "mới nghe chưa đủ lâu ⇒ chưa kết luận")
+        self.cua.theo_doi_luc -= cua_o.XET_GIA_LAP_GIAY + 1
+        self.assertTrue(self.cua.chi_may_chu_gia_lap())
+
+        self.cua.ket_noi = False
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "mất MQTT ⇒ không biết có ai khác")
+        self.cua.ket_noi = True
+
+        self._hb(800001, macAddress="D8:3A:DD:07:14:21", status="ONLINE")   # bộ điều khiển thật / tủ ảo máy khác
+        self.assertTrue(self.cua.hb_khac_luc)
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "có bộ điều khiển khác gửi heartbeat ⇒ tủ không trống")
+        self.cua.hb_khac_luc -= cua_o.XET_GIA_LAP_GIAY + 1
+        self.assertTrue(self.cua.chi_may_chu_gia_lap(), "bộ điều khiển khác im quá cửa sổ xét")
+
+        self.cua.hb_gia_lap_luc -= cua_o.XET_GIA_LAP_GIAY + 1
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "không còn heartbeat nào gần đây ⇒ không phải giả lập")
+
+        self._hb(800001, source="iot-demo-sync")
+        self.cua.bat_dau_theo_doi()
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "nối lại MQTT ⇒ đếm lại thời gian nghe")
+        self.cua.theo_doi_luc -= cua_o.XET_GIA_LAP_GIAY + 1
+        self.assertTrue(self.cua.chi_may_chu_gia_lap())
+        self.cua.chon_tu(800002)
+        self.assertFalse(self.cua.chi_may_chu_gia_lap(), "đổi tủ ⇒ xoá lịch sử heartbeat của tủ cũ")
+
     def test_co_mat_may_khac(self):
         self.cua.chon_tu(800011)
         self.cua._khi_co_tin(self.xem, None, _Msg("lockr-kiosk-thu/tu-ao/800011", json.dumps({"may": "khac"})))
@@ -753,12 +793,34 @@ class PhienThuTest(unittest.TestCase):
         p.chon_tu_theo_api(800012)
         self.assertEqual(self.cua.che_do, "ban", "máy khác đang chạy tủ ảo này")
         self.assertIn("MÁY KHÁC", p.ly_do_ban)
+        with mock.patch.object(self.cua, "chi_may_chu_gia_lap", return_value=True):
+            p.chon_tu_theo_api(800012)
+        self.assertEqual(self.cua.che_do, "ban", "máy khác chạy tủ ảo thì vẫn nhường dù máy chủ cũng giả lập")
 
         api.so_do_tu.return_value = {"code": "CAB-TU01", "online": False}
         with self.assertRaises(ValueError):
             p.chon_tu_theo_api(55)   # mã tủ thật ⇒ từ chối dù id khác
         with self.assertRaises(ValueError):
             p.chon_tu_theo_api(7)
+
+    def test_nhan_tu_chi_do_may_chu_gia_lap(self):
+        """Backend tự giữ tủ demo "Hoạt động" (iot-demo-sync) ⇒ trạm thử vẫn nhận chạy tủ ảo, không kẹt "bận"."""
+        p, api = self.phien, self.api
+        p.tram = True
+        api.so_do_tu.return_value = {"code": "HCM-Q1-01", "online": True, "cells": [{"boxNumber": 15}]}
+        p.chon_tu_theo_api(800001)
+        self.assertEqual(self.cua.che_do, "ban", "mới nghe, chưa biết ai giữ tủ ⇒ nhường, thử lại sau")
+        self.assertIn("iot-demo-sync", p.ly_do_ban)
+        self.cua._khi_co_tin(None, None, _Msg("cabinet/800001/heartbeat",
+                                              json.dumps({"macAddress": "D8:3A:DD:07:14:21", "status": "ONLINE",
+                                                          "source": "iot-demo-sync"})))
+        self.cua.theo_doi_luc -= cua_o.XET_GIA_LAP_GIAY + 1
+        p.chon_tu_theo_api(800001)   # vòng giữ chạy mỗi phút
+        self.assertEqual(self.cua.che_do, "tu-ao", "chỉ máy chủ giả lập ⇒ chạy tủ ảo")
+        self.assertTrue(self.cua.tu_ao_chay)
+        self.assertEqual(self.cua.tu_ao.bat_voi, (800001, "HCM-Q1-01", 15))
+        self.assertEqual(p.ly_do_ban, "")
+        self.assertTrue(any("iot-demo-sync" in d["text"] for d in p.nhat_ky))
 
     def test_danh_sach_tu_bo_tu_that(self):
         self.api.ds_tu.return_value = [
