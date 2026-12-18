@@ -78,6 +78,8 @@ class CameraCapture:
         self.camera_matrix = None
         self.dist_coeffs = None
         self.object_points = None
+        self._calibration = None          # (ma trận, hệ số méo, (rộng, cao) lúc hiệu chuẩn)
+        self._intrinsics_size = None      # kích thước khung hình ứng với camera_matrix hiện tại
         self._init_aruco()
 
     def _init_aruco(self):
@@ -97,23 +99,19 @@ class CameraCapture:
                 [-half, -half, 0.0]
             ], dtype=np.float32)
 
-            calib_file = "/home/lockr/aruco_landing/calibration/camera_calibration.npz"
+            calib_file = os.getenv("CAMERA_CALIBRATION_FILE",
+                                   "/home/lockr/aruco_landing/calibration/camera_calibration.npz")
+            self._calibration = None
             if os.path.exists(calib_file):
                 calib = np.load(calib_file)
-                self.camera_matrix = calib["camera_matrix"]
-                self.dist_coeffs = calib["dist_coeffs"]
-                log.info("Đã tải camera calibration từ %s", calib_file)
-            else:
-                fx = self.width * 0.8
-                fy = self.width * 0.8
-                cx = self.width / 2.0
-                cy = self.height / 2.0
-                self.camera_matrix = np.array([
-                    [fx, 0, cx],
-                    [0, fy, cy],
-                    [0, 0, 1]
-                ], dtype=np.float32)
-                self.dist_coeffs = np.zeros((4, 1), dtype=np.float32)
+                size = None
+                if "image_width" in calib.files and "image_height" in calib.files:
+                    size = (int(calib["image_width"]), int(calib["image_height"]))
+                self._calibration = (np.asarray(calib["camera_matrix"], dtype=np.float64),
+                                     np.asarray(calib["dist_coeffs"], dtype=np.float64), size)
+                log.info("Đã tải camera calibration từ %s (đo ở %s)", calib_file,
+                         f"{size[0]}x{size[1]}" if size else "độ phân giải không ghi")
+            self._set_intrinsics(self.width, self.height)
             log.info("Khởi tạo bộ nhận diện ArUco %s thành công", self.dictionary_name)
         except Exception as e:
             log.warning("Không thể khởi tạo ArUco detector: %s", e)
@@ -320,6 +318,53 @@ class CameraCapture:
             if remaining > 0.001:
                 time.sleep(remaining)
 
+    def _set_intrinsics(self, width, height):
+        """Ma trận camera cho đúng kích thước khung hình đang xử lý.
+
+        File hiệu chuẩn đo ở độ phân giải khác khung hình (vd. 1280×960 trong khi camera chạy 640×480) thì fx, fy, cx, cy
+        phải nhân theo tỉ lệ. Dùng nguyên ma trận gốc thì tâm ảnh rơi ra ngoài khung, mô hình méo bị đẩy ra vùng không
+        hợp lệ ⇒ độ cao tới mã sai gấp đôi khi ở xa và ra số ÂM khi ở gần. Hệ số méo không phụ thuộc độ phân giải."""
+        self._intrinsics_size = (int(width), int(height))
+        if getattr(self, "_calibration", None) is not None:
+            matrix, dist, size = self._calibration
+            matrix = matrix.copy()
+            if size and size != self._intrinsics_size:
+                sx, sy = width / float(size[0]), height / float(size[1])
+                if abs(sx - sy) > 0.01:
+                    log.warning("Khung hình %dx%d khác tỉ lệ ảnh hiệu chuẩn %dx%d — độ cao tới mã chỉ gần đúng",
+                                width, height, size[0], size[1])
+                matrix[0, :] *= sx
+                matrix[1, :] *= sy
+                matrix[2, :] = (0.0, 0.0, 1.0)
+                log.info("Đổi tỉ lệ ma trận camera từ %dx%d sang %dx%d (fx=%.1f, cx=%.1f, cy=%.1f)",
+                         size[0], size[1], width, height, matrix[0, 0], matrix[0, 2], matrix[1, 2])
+            self.camera_matrix = matrix
+            self.dist_coeffs = dist
+            return
+        focal = width * 0.8
+        self.camera_matrix = np.array([[focal, 0, width / 2.0], [0, focal, height / 2.0], [0, 0, 1]], dtype=np.float64)
+        self.dist_coeffs = np.zeros((4, 1), dtype=np.float64)
+
+    def _marker_pose(self, image_points):
+        """Vị trí mã so với camera (x, y, z mét; z = độ cao khi camera nhìn thẳng xuống) từ 4 góc trên ảnh.
+
+        Cách chính: solvePnP (đúng cả khi mã nghiêng). Kết quả không hợp lệ (z ≤ 0, không hữu hạn) thì dùng mô hình
+        lỗ kim Z ≈ f·L/l — f tiêu cự (pixel), L cạnh mã thật (ARUCO_MARKER_SIZE_M), l cạnh mã trên ảnh (pixel)."""
+        ok, _rvec, tvec = cv2.solvePnP(self.object_points, image_points, self.camera_matrix, self.dist_coeffs,
+                                       flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        # OpenCV 4 trả tvec (3,1), OpenCV 5 trả (3,) — làm phẳng cho cả hai.
+        t = np.asarray(tvec, dtype=float).reshape(-1) if ok else None
+        if t is None or t.size != 3 or not np.all(np.isfinite(t)) or t[2] <= 0:
+            side = float(np.mean([np.linalg.norm(image_points[j] - image_points[(j + 1) % 4]) for j in range(4)]))
+            if side < 1.0:
+                return None
+            fx, fy = float(self.camera_matrix[0, 0]), float(self.camera_matrix[1, 1])
+            cx, cy = float(self.camera_matrix[0, 2]), float(self.camera_matrix[1, 2])
+            z = fx * self.marker_size_m / side
+            u, v = image_points.mean(axis=0)
+            t = np.array([(u - cx) * z / fx, (v - cy) * z / fy, z])
+        return (-float(t[1]), float(t[0]), float(t[2]))
+
     def _process_frame_and_annotate(self, frame_bgr):
         detections = []          # [(id, (x, y, z))] — mọi marker thấy trong frame
         corners = None
@@ -329,22 +374,16 @@ class CameraCapture:
         # DeliveryTracker tự chặn gửi lệnh mở nắp khi chưa có mục tiêu (NO_TARGET).
         if self.detector is not None:
             try:
+                frame_h, frame_w = frame_bgr.shape[:2]
+                if (frame_w, frame_h) != self._intrinsics_size:
+                    self._set_intrinsics(frame_w, frame_h)   # camera trả khung khác kích thước đã xin
                 gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
                 corners, ids, _ = self.detector.detectMarkers(gray)
                 if ids is not None and len(ids) > 0:
                     # OpenCV 4: ids (N,1), corners[i] (1,4,2); OpenCV 5: ids (N,), corners[i] (4,2).
                     flat_ids = np.asarray(ids).reshape(-1)
                     for i in range(len(flat_ids)):
-                        ok, rvec, tvec = cv2.solvePnP(
-                            self.object_points,
-                            np.asarray(corners[i], dtype=np.float32).reshape(4, 2),
-                            self.camera_matrix,
-                            self.dist_coeffs,
-                            flags=cv2.SOLVEPNP_IPPE_SQUARE
-                        )
-                        # OpenCV 4 trả tvec (3,1), OpenCV 5 trả (3,) — làm phẳng cho cả hai.
-                        t = np.asarray(tvec, dtype=float).reshape(-1) if ok else None
-                        pose = (-float(t[1]), float(t[0]), float(t[2])) if ok else None
+                        pose = self._marker_pose(np.asarray(corners[i], dtype=np.float32).reshape(4, 2))
                         detections.append((int(flat_ids[i]), pose))
             except Exception as e:
                 log.debug("Lỗi xử lý ArUco: %s", e)
@@ -543,7 +582,7 @@ class CameraCapture:
             "ageMs": None if last is None else int((now - last[2]) * 1000),
             "markerSizeM": self.marker_size_m,
             "releaseMaxHeightM": max_h,
-            "heightOk": bool(max_h and height is not None and marker_id == target and height <= max_h),
+            "heightOk": bool(max_h and height is not None and marker_id == target and 0 < height <= max_h),
             "releaseHeightM": snap.get("releaseHeightM"),
             "deliveryState": snap.get("state"),
         }
