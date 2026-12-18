@@ -185,6 +185,32 @@ class ReleaseHeightTest(unittest.TestCase):
             self.frame(at(0.25), tracker)
         self.assertEqual(tracker.state, delivery.RELEASING)
 
+    def test_admin_timeout_from_the_backend_overrides_the_env_default(self):
+        tracker = self.make(timeout=180)
+        self.open_lid(tracker, releaseHeightTimeoutS=60)
+        waiting = self.events(tracker)
+        self.assertEqual(waiting[0]["timeoutSeconds"], 60)
+        self.clock.now += 59
+        tracker.tick()
+        self.assertEqual(tracker.state, delivery.DESCENDING)
+        self.clock.now += 2
+        tracker.tick()
+        self.assertEqual(tracker.state, delivery.RELEASE_FAILED)
+        self.assertIn("sau 60 giây", tracker.due_drop_report()["errorMessage"])
+
+    def test_admin_timeout_zero_waits_forever(self):
+        tracker = self.make(timeout=180)
+        self.open_lid(tracker, releaseHeightTimeoutS=0)
+        self.clock.now += 3600
+        tracker.tick()
+        self.assertEqual(tracker.state, delivery.DESCENDING)
+
+    def test_invalid_admin_timeout_is_ignored(self):
+        tracker = self.make(timeout=180)
+        tracker.handle_command(dict(TARGET, releaseHeightTimeoutS="abc"))
+        tracker.handle_command(dict(TARGET, releaseHeightTimeoutS=-5))
+        self.assertEqual(tracker.release_height_timeout_s, 180)
+
     def test_admin_threshold_zero_disables_the_height_check(self):
         tracker = self.make(max_height=0.5)
         self.open_lid(tracker, releaseMaxHeightM=0)

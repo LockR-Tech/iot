@@ -450,21 +450,38 @@ class DeliveryTracker:
         return None
 
     def _apply_height_limit(self, cmd: dict) -> None:
-        """Ngưỡng độ cao nhả hàng do admin cấu hình (`releaseMaxHeightM`, mét; 0 = tắt). Không đổi giữa lúc đang
-        chờ hạ độ cao (DESCENDING) để điều kiện đang đếm không bị đổi ngang."""
-        if not self.camera_available or "releaseMaxHeightM" not in cmd or self.state == DESCENDING:
+        """Điều kiện độ cao nhả hàng do admin cấu hình: ngưỡng `releaseMaxHeightM` (mét; 0 = tắt) và thời gian chờ
+        `releaseHeightTimeoutS` (giây, tính từ lúc nắp mở; 0 = chờ mãi). Không đổi giữa lúc đang chờ hạ độ cao
+        (DESCENDING) để điều kiện đang đếm không bị đổi ngang."""
+        if not self.camera_available or self.state == DESCENDING:
             return
+        value = self._number(cmd, "releaseMaxHeightM", 0, 10)
+        if value is not None:
+            if value != self.release_max_height_m:
+                log.info("Ngưỡng độ cao nhả hàng theo cấu hình hệ thống: %.2f m (trước %.2f m)",
+                         value, self.release_max_height_m)
+            self.release_max_height_m = value
+        timeout = self._number(cmd, "releaseHeightTimeoutS", 0, 3600)
+        if timeout is not None:
+            if timeout != self.release_height_timeout_s:
+                log.info("Thời gian chờ hạ độ cao theo cấu hình hệ thống: %s (trước %s)",
+                         f"{timeout:g} giây" if timeout else "chờ mãi",
+                         f"{self.release_height_timeout_s:g} giây" if self.release_height_timeout_s else "chờ mãi")
+            self.release_height_timeout_s = timeout
+
+    @staticmethod
+    def _number(cmd: dict, key: str, low: float, high: float) -> Optional[float]:
+        """Số trong lệnh backend nằm trong [low, high]; thiếu hoặc sai ⇒ None (giữ giá trị đang dùng)."""
+        if key not in cmd:
+            return None
         try:
-            value = float(cmd.get("releaseMaxHeightM"))
+            value = float(cmd.get(key))
         except (TypeError, ValueError):
-            return
-        if not 0 <= value <= 10:
-            log.warning("Bỏ ngưỡng độ cao nhả hàng không hợp lệ từ hệ thống: %s", cmd.get("releaseMaxHeightM"))
-            return
-        if value != self.release_max_height_m:
-            log.info("Ngưỡng độ cao nhả hàng theo cấu hình hệ thống: %.2f m (trước %.2f m)",
-                     value, self.release_max_height_m)
-        self.release_max_height_m = value
+            value = None
+        if value is None or not low <= value <= high:
+            log.warning("Bỏ %s không hợp lệ từ hệ thống: %s", key, cmd.get(key))
+            return None
+        return value
 
     def _on_target(self, cmd: dict) -> None:
         target = Target.from_command(cmd)

@@ -74,7 +74,7 @@ class Settings:
     # ─── Độ cao nhả hàng: nắp đã mở, chỉ nhả khi camera đo tới mã ArUco ô đích dưới ngưỡng (delivery.py) ───
     release_max_height_m: float = 0.5         # ≤ 0 ⇒ tắt điều kiện độ cao (nhả ngay khi nắp mở như trước)
     release_height_frames: int = 3            # số frame liên tiếp phải đo dưới ngưỡng (chống nhiễu một frame)
-    release_height_timeout_s: float = 180.0   # chờ quá chừng này giây ⇒ báo không nhả được, tủ đóng nắp; 0 = chờ mãi
+    release_height_timeout_s: float = 180.0   # mặc định; backend gửi releaseHeightTimeoutS (admin cấu hình) thì theo backend; 0 = chờ mãi
     # ─── Camera qua Internet (F1-G16, xem tunnel.py / camera_token.py) ───
     camera_stream_secret: str = ""            # trùng DRONE_CAMERA_STREAM_SECRET của backend; trống ⇒ chặn mọi lượt qua tunnel
     camera_public_url: str = ""               # tunnel có tên, vd https://drone-cam.locker-drone.tech

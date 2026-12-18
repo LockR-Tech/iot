@@ -115,7 +115,7 @@ mới gửi lệnh mở **nắp trượt** — không phải lệnh mở cửa �
 | Camera thấy đúng mã ổn định | `lockr/drone/delivery/events` | `MARKER_DETECTED: missionId, orderId, lockerId, compartmentId, arucoMarkerId, sessionId, stableFrames, stableSeconds, distanceM` |
 | Backend → tủ | `cabinet/{lockerId}/command/open` (QoS 1, **không retained**) | `commandId, boxId, lid: true, action: OPEN, source: DRONE_DELIVERY, issuedAt, expiresAt` |
 | Tủ trả lời (2 lần) | `cabinet/{lockerId}/command/open/result` | `ACCEPTED, hwState=MOVING` → `SUCCESS/FAILED, hwState, errorCode, lidConfirmation` |
-| Backend → Pi | `lockr/drone/delivery/commands` | `MARKER_VALIDATED` → `LID_OPENING` → `LID_OPENED (lidConfirmation, parcelRelease, releaseMaxHeightM, dropSimulationSeconds chỉ đơn DEMO)` hoặc `LID_OPEN_FAILED` / `MARKER_REJECTED` / `SAFETY_ABORT` |
+| Backend → Pi | `lockr/drone/delivery/commands` | `MARKER_VALIDATED` → `LID_OPENING` → `LID_OPENED (lidConfirmation, parcelRelease, releaseMaxHeightM, releaseHeightTimeoutS, dropSimulationSeconds chỉ đơn DEMO)` hoặc `LID_OPEN_FAILED` / `MARKER_REJECTED` / `SAFETY_ABORT` |
 | Pi chờ hạ độ cao (chỉ ghi nhật ký) | `lockr/drone/delivery/events` | `RELEASE_HEIGHT_WAITING: sessionId, heightM, releaseMaxHeightM, timeoutSeconds` → `RELEASE_HEIGHT_REACHED: heightM, heightFrames, waitedSeconds` |
 | Pi nhả hàng xong | `lockr/drone/delivery/events` | `DROP_PHASE_COMPLETED: sessionId, releaseMethod (SERVO \| SIMULATION), releaseAttempts, releaseHeightM, releaseMaxHeightM` |
 | Servo không nhả được | `lockr/drone/delivery/events` | `PARCEL_RELEASE_FAILED: sessionId, errorCode (SERVO_ERROR \| SERVO_TIMEOUT \| SERVO_DISABLED \| RELEASE_HEIGHT_NOT_REACHED), errorMessage, lastHeightM` |
@@ -148,7 +148,8 @@ Quy tắc an toàn:
   ≤ ngưỡng `RELEASE_HEIGHT_FRAMES` (3) frame liên tiếp; mất mã hoặc đo trên ngưỡng thì đếm lại. Ngưỡng do admin cấu hình
   (*Giao hàng drone › Độ cao tối đa để drone nhả hàng vào ô*, mặc định 50 cm, 0 = tắt), backend gửi `releaseMaxHeightM` kèm
   `DELIVERY_TARGET` / `LID_OPENED`; `RELEASE_MAX_HEIGHT_M` trong `.env` chỉ là số mặc định. Không đổi ngưỡng giữa lúc đang
-  chờ. Quá `RELEASE_HEIGHT_TIMEOUT_S` (180 giây, 0 = chờ mãi) ⇒ `PARCEL_RELEASE_FAILED` (`RELEASE_HEIGHT_NOT_REACHED`), tủ đóng
+  chờ. Quá thời gian chờ (admin cấu hình *Thời gian chờ drone hạ độ cao để nhả hàng*, mặc định 180 giây, 0 = chờ mãi;
+  backend gửi `releaseHeightTimeoutS`, `RELEASE_HEIGHT_TIMEOUT_S` chỉ là số mặc định) ⇒ `PARCEL_RELEASE_FAILED` (`RELEASE_HEIGHT_NOT_REACHED`), tủ đóng
   nắp, kiện còn trên drone. Chạy `--no-camera` ⇒ bỏ điều kiện. HUD video hiện `HEIGHT` tới mã (xanh = dưới ngưỡng, vàng =
   còn cao); telemetry gửi nhóm `aruco` để web / app hiện độ cao; hộp đen ghi `RELEASE_HEIGHT_WAITING` / `RELEASE_HEIGHT_REACHED`
   và độ cao ở mỗi lần đổi trạng thái giao.
